@@ -46,13 +46,15 @@ class ExamEmbedTests(unittest.TestCase):
 class ExamCommandTests(unittest.IsolatedAsyncioTestCase):
     async def test_filters_sorts_and_sends_after_defer(self):
         interaction = SimpleNamespace(response=SimpleNamespace(is_done=Mock(return_value=True), send_message=AsyncMock()),
-                                      followup=SimpleNamespace(send=AsyncMock()))
+                                      followup=SimpleNamespace(send=AsyncMock()),
+                                      context=SimpleNamespace(private_channel=True))
         snapshot = {"today": date(2026, 11, 5), "exam_end": date(2027, 4, 5), "entity_names": {},
                     "exams": [{"date": 20261112, "name": "Later"}, {"date": 20261102, "name": "Earlier"},
                               {"date": 20261101, "name": "Outside"}, {"date": 20270406, "name": "Too late"}]}
         with patch.object(bot, "get_snapshot", AsyncMock(return_value=snapshot)):
             await bot.exams_command.callback(interaction)
         interaction.response.send_message.assert_not_awaited()
+        self.assertTrue(interaction.followup.send.await_args.kwargs["ephemeral"])
         embed = interaction.followup.send.await_args.kwargs["embed"]
         self.assertLess(embed.description.index("Earlier"), embed.description.index("Later"))
         self.assertNotIn("Outside", embed.description)

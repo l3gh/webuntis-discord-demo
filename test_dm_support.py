@@ -13,11 +13,11 @@ class DirectMessageSupportTests(unittest.IsolatedAsyncioTestCase):
         logging.start()
         self.addCleanup(logging.stop)
 
-    def test_tree_allows_bot_dms_and_both_install_types(self):
+    def test_tree_allows_all_dm_contexts_and_both_install_types(self):
         contexts = bot.bot.tree.allowed_contexts
         self.assertTrue(contexts.guild)
         self.assertTrue(contexts.dm_channel)
-        self.assertFalse(contexts.private_channel)
+        self.assertTrue(contexts.private_channel)
         installs = bot.bot.tree.allowed_installs
         self.assertTrue(installs.guild)
         self.assertTrue(installs.user)
@@ -26,26 +26,40 @@ class DirectMessageSupportTests(unittest.IsolatedAsyncioTestCase):
         for command in bot.bot.tree.get_commands():
             with self.subTest(command=command.name):
                 payload = command.to_dict(bot.bot.tree)
-                self.assertEqual(sorted(payload["contexts"]), [0, 1])  # guild, bot DM
+                self.assertEqual(sorted(payload["contexts"]), [0, 1, 2])  # guild, bot DM, other DMs
                 self.assertEqual(sorted(payload["integration_types"]), [0, 1])  # guild and user installs
 
-    async def test_personal_install_only_grants_owner_access_in_bot_dm(self):
-        for user_id, dm_channel, guild_install, allowed in (
-            (bot.BOT_OWNER_ID, True, False, True),
-            (bot.BOT_OWNER_ID + 1, True, False, False),
-            (bot.BOT_OWNER_ID, False, False, False),
-            (bot.BOT_OWNER_ID + 1, False, True, True),
+    async def test_personal_install_only_grants_owner_access_in_dms(self):
+        for user_id, context, user_install, guild_install, allowed in (
+            (bot.BOT_OWNER_ID, "bot_dm", True, False, True),
+            (bot.BOT_OWNER_ID + 1, "bot_dm", True, False, False),
+            (bot.BOT_OWNER_ID, "private_dm", True, False, True),
+            (bot.BOT_OWNER_ID + 1, "private_dm", True, False, False),
+            (bot.BOT_OWNER_ID, "private_dm", False, False, False),
+            (bot.BOT_OWNER_ID, "guild", True, False, False),
+            (bot.BOT_OWNER_ID + 1, "guild", True, True, True),
         ):
-            with self.subTest(user_id=user_id, dm_channel=dm_channel, guild_install=guild_install):
+            with self.subTest(user_id=user_id, context=context, user_install=user_install, guild_install=guild_install):
                 interaction = SimpleNamespace(
-                    is_user_integration=lambda: True,
+                    is_user_integration=lambda: user_install,
                     is_guild_integration=lambda: guild_install,
-                    context=SimpleNamespace(dm_channel=dm_channel),
+                    context=SimpleNamespace(dm_channel=context == "bot_dm", private_channel=context == "private_dm"),
                     user=SimpleNamespace(id=user_id),
                     response=SimpleNamespace(send_message=AsyncMock()),
                 )
                 self.assertEqual(await bot.bot.tree.interaction_check(interaction), allowed)
                 self.assertEqual(interaction.response.send_message.await_count, int(not allowed))
+
+    async def test_snapshot_deferral_is_private_in_other_dms(self):
+        interaction = SimpleNamespace(
+            guild=None, channel=None, context=SimpleNamespace(private_channel=True),
+            response=SimpleNamespace(defer=AsyncMock()),
+        )
+        snapshot = {}
+        with patch.object(bot.bot, "snapshot", None), \
+                patch.object(bot.bot, "poll_once", AsyncMock(return_value={"snapshot": snapshot})):
+            self.assertIs(await bot.get_snapshot(interaction), snapshot)
+        interaction.response.defer.assert_awaited_once_with(thinking=True, ephemeral=True)
 
     def test_intents_include_dm_messages(self):
         self.assertTrue(bot.bot.intents.dm_messages)

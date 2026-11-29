@@ -504,12 +504,14 @@ def render_timetable_lookup(student, class_name, monday):
 
 class UntisCommandTree(app_commands.CommandTree):
     async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
-        if not interaction.is_user_integration() or interaction.is_guild_integration():
+        context = interaction.context
+        user_install = interaction.is_user_integration()
+        if not context.private_channel and (not user_install or interaction.is_guild_integration()):
             return True
-        if interaction.context.dm_channel and interaction.user.id == BOT_OWNER_ID:
+        if user_install and (context.dm_channel or context.private_channel) and interaction.user.id == BOT_OWNER_ID:
             return True
         await interaction.response.send_message(
-            "Only the configured bot owner can use a personal install, in a direct message with the bot.",
+            "Only the configured bot owner can use a personal install in DMs.",
             ephemeral=True,
         )
         return False
@@ -525,7 +527,7 @@ class UntisDiscordBot(commands.Bot):
         super().__init__(command_prefix=commands.when_mentioned, intents=intents,
                          allowed_mentions=discord.AllowedMentions.none(),
                          tree_cls=UntisCommandTree,
-                         allowed_contexts=app_commands.AppCommandContext(guild=True, dm_channel=True, private_channel=False),
+                         allowed_contexts=app_commands.AppCommandContext(guild=True, dm_channel=True, private_channel=True),
                          allowed_installs=app_commands.AppInstallationType(guild=True, user=True),
                          activity=discord.Activity(type=discord.ActivityType.watching, name="WebUntis"))
         self.alert_channel_id = None
@@ -933,7 +935,7 @@ async def command_error(interaction: discord.Interaction, error: app_commands.Ap
             if name in {"check", "status"}:
                 await sender(embed=discord.Embed(description=message, color=FAVICON_COLOR), ephemeral=True)
             else:
-                await sender(message)
+                await sender(message, ephemeral=interaction.context.private_channel)
     finally:
         await log_slash_command(interaction, error=command_error_detail(error))
 
@@ -942,7 +944,7 @@ async def get_snapshot(interaction):
     bot.remember_alert_channel(interaction)
     if bot.snapshot is not None:
         return bot.snapshot
-    await interaction.response.defer(thinking=True)
+    await interaction.response.defer(thinking=True, ephemeral=interaction.context.private_channel)
     result = await bot.poll_once(notify=False)
     return result["snapshot"]
 
@@ -973,9 +975,9 @@ async def timetable_command(
     )
     file = discord.File(BytesIO(image), filename=f"webuntis-week-{mode.value if mode else 'light'}.png")
     if interaction.response.is_done():
-        await interaction.followup.send(file=file)
+        await interaction.followup.send(file=file, ephemeral=interaction.context.private_channel)
     else:
-        await interaction.response.send_message(file=file)
+        await interaction.response.send_message(file=file, ephemeral=interaction.context.private_channel)
 
 
 @bot.tree.command(name="homework", description="Show homework due from the linked WebUntis account")
@@ -991,9 +993,9 @@ async def homework_command(interaction: discord.Interaction, mode: app_commands.
     )
     file = discord.File(BytesIO(image), filename=f"webuntis-homework-{mode.value if mode else 'light'}.png")
     if interaction.response.is_done():
-        await interaction.followup.send(file=file)
+        await interaction.followup.send(file=file, ephemeral=interaction.context.private_channel)
     else:
-        await interaction.response.send_message(file=file)
+        await interaction.response.send_message(file=file, ephemeral=interaction.context.private_channel)
 
 
 @bot.tree.command(name="exams", description="List upcoming exams from the linked WebUntis account")
@@ -1006,9 +1008,9 @@ async def exams_command(interaction: discord.Interaction):
     items.sort(key=lambda item: str(item.get("examDate") or item.get("date") or ""))
     for index, embed in enumerate(exam_embeds(items, snapshot["entity_names"], week_start, snapshot["exam_end"])):
         if index == 0 and not interaction.response.is_done():
-            await interaction.response.send_message(embed=embed)
+            await interaction.response.send_message(embed=embed, ephemeral=interaction.context.private_channel)
         else:
-            await interaction.followup.send(embed=embed)
+            await interaction.followup.send(embed=embed, ephemeral=interaction.context.private_channel)
 
 
 @bot.tree.command(name="announcements", description="Read today's public WebUntis school announcements privately")
