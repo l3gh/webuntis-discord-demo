@@ -502,6 +502,19 @@ def render_timetable_lookup(student, class_name, monday):
     return label, untis.timetable_png(periods, monday, names), used_class
 
 
+class UntisCommandTree(app_commands.CommandTree):
+    async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
+        if not interaction.is_user_integration() or interaction.is_guild_integration():
+            return True
+        if interaction.context.dm_channel and interaction.user.id == BOT_OWNER_ID:
+            return True
+        await interaction.response.send_message(
+            "Only the configured bot owner can use a personal install, in a direct message with the bot.",
+            ephemeral=True,
+        )
+        return False
+
+
 class UntisDiscordBot(commands.Bot):
     def __init__(self):
         intents = discord.Intents.none()
@@ -511,9 +524,9 @@ class UntisDiscordBot(commands.Bot):
         intents.message_content = True
         super().__init__(command_prefix=commands.when_mentioned, intents=intents,
                          allowed_mentions=discord.AllowedMentions.none(),
-                         # Usable in servers and in the bot's own DMs; guild install only.
+                         tree_cls=UntisCommandTree,
                          allowed_contexts=app_commands.AppCommandContext(guild=True, dm_channel=True, private_channel=False),
-                         allowed_installs=app_commands.AppInstallationType(guild=True, user=False),
+                         allowed_installs=app_commands.AppInstallationType(guild=True, user=True),
                          activity=discord.Activity(type=discord.ActivityType.watching, name="WebUntis"))
         self.alert_channel_id = None
         try:

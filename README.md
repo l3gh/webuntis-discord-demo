@@ -53,7 +53,9 @@ python discord_bot.py
 
 Run `/check` in the channel where you want alerts. The first check saves the current timetable so the bot can spot changes on later checks.
 
-Using `/timetable`, `/homework`, `/exams`, `/status` or `/check` in another server channel moves alerts to that channel. Using them in a DM with the bot does not move alerts; they stay in the server channel. The bot is installable to servers only, not to individual user accounts.
+Using `/timetable`, `/homework`, `/exams`, `/status` or `/check` in another server channel moves alerts to that channel. Using them in a DM with the bot does not move alerts; they stay in the server channel.
+
+If slash commands are missing in the bot's DMs, the configured owner can add the app to their Discord account. Enable User Install with the `applications.commands` scope in the Developer Portal, then choose **Add to My Apps** from the app's install link. Commands authorized only by a personal install are available only to the configured owner in a one-to-one DM with the bot.
 
 Leave the process running for automatic checks and reminders. Choose either the Discord bot or the standalone webhook watcher. They share the same saved timetable.
 
