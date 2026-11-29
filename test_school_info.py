@@ -44,8 +44,9 @@ class SchoolCommandTests(unittest.IsolatedAsyncioTestCase):
         logging.start()
         self.addCleanup(logging.stop)
 
-    def interaction(self, user_id=bot.BOT_OWNER_ID):
+    def interaction(self, user_id=bot.BOT_OWNER_ID, *, private_channel=False):
         return SimpleNamespace(data=None, command=None, guild=None, channel=None, user=SimpleNamespace(id=user_id),
+                               context=SimpleNamespace(private_channel=private_channel),
                                response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()),
                                followup=SimpleNamespace(send=AsyncMock()))
 
@@ -95,6 +96,19 @@ class SchoolCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assert_private_orange(reply)
         self.assertIn("class timetable", reply.kwargs["embed"].description)
         self.assertEqual(reply.kwargs["embed"].image.url, f"attachment://{reply.kwargs['file'].filename}")
+
+    async def test_school_info_commands_share_results_in_dms_with_other_people(self):
+        for command, fetch, result in (
+            (bot.announcements_command, "fetch_announcements", []),
+            (bot.absences_command, "fetch_absences", []),
+            (bot.timetable_lookup_command, "render_timetable_lookup", ("2A", b"image contents", False)),
+        ):
+            with self.subTest(command=command.name), patch.object(bot, fetch, return_value=result):
+                interaction = self.interaction(private_channel=True)
+                await command.callback(interaction)
+                interaction.response.defer.assert_awaited_once_with(thinking=True, ephemeral=False)
+                interaction.followup.send.assert_awaited_once()
+                self.assertFalse(interaction.followup.send.await_args.kwargs["ephemeral"])
 
     async def test_announcement_poll_retries_only_unsent_pages(self):
         channel = SimpleNamespace(send=AsyncMock(side_effect=[None, RuntimeError("offline"), None]))

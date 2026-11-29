@@ -11,6 +11,8 @@ class WebhookLoggingTests(unittest.IsolatedAsyncioTestCase):
             type=app.discord.InteractionType.application_command,
             command=command, data={"name": command.name, "options": options},
             guild=SimpleNamespace(name="School", id=10), guild_id=10,
+            context=SimpleNamespace(private_channel=False),
+            is_user_integration=lambda: False,
             channel=SimpleNamespace(name="general", id=20),
             user=SimpleNamespace(display_name="Student", name="studybuddy", id=user_id),
             response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock(), is_done=Mock(return_value=True)),

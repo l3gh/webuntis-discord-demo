@@ -502,6 +502,21 @@ def render_timetable_lookup(student, class_name, monday):
     return label, untis.timetable_png(periods, monday, names), used_class
 
 
+class UntisCommandTree(app_commands.CommandTree):
+    async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
+        context = interaction.context
+        user_install = interaction.is_user_integration()
+        if not context.private_channel and (not user_install or interaction.is_guild_integration()):
+            return True
+        if user_install and (context.dm_channel or context.private_channel) and interaction.user.id == BOT_OWNER_ID:
+            return True
+        await interaction.response.send_message(
+            "Only the configured bot owner can use a personal install in DMs.",
+            ephemeral=True,
+        )
+        return False
+
+
 class UntisDiscordBot(commands.Bot):
     def __init__(self):
         intents = discord.Intents.none()
@@ -511,9 +526,9 @@ class UntisDiscordBot(commands.Bot):
         intents.message_content = True
         super().__init__(command_prefix=commands.when_mentioned, intents=intents,
                          allowed_mentions=discord.AllowedMentions.none(),
-                         # Usable in servers and in the bot's own DMs; guild install only.
-                         allowed_contexts=app_commands.AppCommandContext(guild=True, dm_channel=True, private_channel=False),
-                         allowed_installs=app_commands.AppInstallationType(guild=True, user=False),
+                         tree_cls=UntisCommandTree,
+                         allowed_contexts=app_commands.AppCommandContext(guild=True, dm_channel=True, private_channel=True),
+                         allowed_installs=app_commands.AppInstallationType(guild=True, user=True),
                          activity=discord.Activity(type=discord.ActivityType.watching, name="WebUntis"))
         self.alert_channel_id = None
         try:
@@ -908,9 +923,13 @@ bot = UntisDiscordBot()
 @bot.tree.error
 async def command_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
     name = interaction.command.name if interaction.command else None
-    sender = interaction.followup.send if interaction.response.is_done() else interaction.response.send_message
+    responded = interaction.response.is_done()
+    sender = interaction.followup.send if responded else interaction.response.send_message
     try:
-        if name in {"announcements", "absences", "timetable-lookup"}:
+        if name in {"announcements", "absences", "timetable-lookup", "timetable", "homework", "exams"} and responded and interaction.context.private_channel:
+            print(f"Shared command failed: {type(error).__name__}", file=sys.stderr)
+            await sender("I couldn't load that from WebUntis. Try again in a moment.")
+        elif name in {"announcements", "absences", "timetable-lookup"}:
             print(f"School command failed: {type(error).__name__}", file=sys.stderr)
             await sender(embed=discord.Embed(description="I couldn't load that from WebUntis. Try again in a moment.",
                                              color=FAVICON_COLOR), ephemeral=True)
@@ -920,7 +939,7 @@ async def command_error(interaction: discord.Interaction, error: app_commands.Ap
             if name in {"check", "status"}:
                 await sender(embed=discord.Embed(description=message, color=FAVICON_COLOR), ephemeral=True)
             else:
-                await sender(message)
+                await sender(message, ephemeral=interaction.context.private_channel)
     finally:
         await log_slash_command(interaction, error=command_error_detail(error))
 
@@ -998,17 +1017,18 @@ async def exams_command(interaction: discord.Interaction):
             await interaction.followup.send(embed=embed)
 
 
-@bot.tree.command(name="announcements", description="Read today's public WebUntis school announcements privately")
+@bot.tree.command(name="announcements", description="Read today's public WebUntis school announcements")
 async def announcements_command(interaction: discord.Interaction):
-    await interaction.response.defer(thinking=True, ephemeral=True)
+    ephemeral = not interaction.context.private_channel
+    await interaction.response.defer(thinking=True, ephemeral=ephemeral)
     announcements = await asyncio.to_thread(fetch_announcements)
     if not announcements:
         embed = discord.Embed(title="School announcements", description="No announcements today.", color=FAVICON_COLOR)
-        await interaction.followup.send(embed=embed, ephemeral=True)
+        await interaction.followup.send(embed=embed, ephemeral=ephemeral)
         return
     for announcement in announcements:
         for embed in announcement_embeds(announcement):
-            await interaction.followup.send(embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            await interaction.followup.send(embed=embed, ephemeral=ephemeral, allowed_mentions=discord.AllowedMentions.none())
 
 
 async def require_owner(interaction):
@@ -1020,19 +1040,20 @@ async def require_owner(interaction):
     return False
 
 
-@bot.tree.command(name="absences", description="View your own WebUntis absences privately")
+@bot.tree.command(name="absences", description="View your own WebUntis absences")
 @app_commands.describe(days="Number of days to look back, including today. Defaults to 30.")
 async def absences_command(interaction: discord.Interaction, days: app_commands.Range[int, 1, 366] = 30):
     if not await require_owner(interaction):
         return
-    await interaction.response.defer(thinking=True, ephemeral=True)
+    ephemeral = not interaction.context.private_channel
+    await interaction.response.defer(thinking=True, ephemeral=ephemeral)
     end = untis.school_today()
     start = end - timedelta(days=days - 1)
     try:
         absences = await asyncio.to_thread(fetch_absences, start, end)
     except school_info.SchoolInfoUnavailable as error:
         embed = discord.Embed(title="Absences", description=str(error), color=FAVICON_COLOR)
-        await interaction.followup.send(embed=embed, ephemeral=True)
+        await interaction.followup.send(embed=embed, ephemeral=ephemeral)
         await report_slash_failure(interaction, command_error_detail(error))
         return
     absences.sort(key=lambda item: (
@@ -1042,10 +1063,10 @@ async def absences_command(interaction: discord.Interaction, days: app_commands.
     for page in split_message(description, limit=3500):
         embed = discord.Embed(title="Absences", description=page, color=FAVICON_COLOR)
         embed.set_footer(text=f"{untis.date_label(untis.normal_date(start))} to {untis.date_label(untis.normal_date(end))}")
-        await interaction.followup.send(embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        await interaction.followup.send(embed=embed, ephemeral=ephemeral, allowed_mentions=discord.AllowedMentions.none())
 
 
-@bot.tree.command(name="timetable-lookup", description="Privately look up a student or class timetable in WebUntis")
+@bot.tree.command(name="timetable-lookup", description="Look up a student or class timetable in WebUntis")
 @app_commands.describe(student="Student's full name as shown in WebUntis",
                        class_name="Exact class name, also used if the student timetable is unavailable",
                        week="Weeks ahead, where 0 is this week")
@@ -1053,14 +1074,15 @@ async def timetable_lookup_command(interaction: discord.Interaction, student: st
                                    class_name: str | None = None, week: app_commands.Range[int, 0, 4] = 0):
     if not await require_owner(interaction):
         return
-    await interaction.response.defer(thinking=True, ephemeral=True)
+    ephemeral = not interaction.context.private_channel
+    await interaction.response.defer(thinking=True, ephemeral=ephemeral)
     today = untis.school_today()
     monday = today - timedelta(days=today.weekday()) + timedelta(weeks=week)
     try:
         label, image, used_class = await asyncio.to_thread(render_timetable_lookup, student, class_name, monday)
     except school_info.SchoolInfoUnavailable as error:
         embed = discord.Embed(title="Timetable lookup", description=str(error), color=FAVICON_COLOR)
-        await interaction.followup.send(embed=embed, ephemeral=True)
+        await interaction.followup.send(embed=embed, ephemeral=ephemeral)
         await report_slash_failure(interaction, command_error_detail(error))
         return
     filename = "webuntis-timetable.png"
@@ -1068,7 +1090,7 @@ async def timetable_lookup_command(interaction: discord.Interaction, student: st
     if used_class:
         embed.description = "The student timetable was unavailable. This is the class timetable."
     embed.set_image(url=f"attachment://{filename}")
-    await interaction.followup.send(embed=embed, file=discord.File(BytesIO(image), filename=filename), ephemeral=True)
+    await interaction.followup.send(embed=embed, file=discord.File(BytesIO(image), filename=filename), ephemeral=ephemeral)
 
 
 @bot.tree.command(name="status", description="Check when the bot last reached WebUntis")
