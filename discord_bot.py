@@ -507,9 +507,13 @@ class UntisDiscordBot(commands.Bot):
         intents = discord.Intents.none()
         intents.guilds = True
         intents.guild_messages = True
+        intents.dm_messages = True
         intents.message_content = True
         super().__init__(command_prefix=commands.when_mentioned, intents=intents,
                          allowed_mentions=discord.AllowedMentions.none(),
+                         # Usable in servers and in the bot's own DMs; guild install only.
+                         allowed_contexts=app_commands.AppCommandContext(guild=True, dm_channel=True, private_channel=False),
+                         allowed_installs=app_commands.AppInstallationType(guild=True, user=False),
                          activity=discord.Activity(type=discord.ActivityType.watching, name="WebUntis"))
         self.alert_channel_id = None
         try:
@@ -541,7 +545,7 @@ class UntisDiscordBot(commands.Bot):
     async def on_ready(self):
         if not self.started:
             self.started = True
-            print("Discord bot connected; slash commands and change alerts are public in the server.")
+            print("Discord bot connected; slash commands and .hw work in the server and in DMs with the bot; change alerts are posted in the server channel.")
             print(f"Due-tomorrow homework/exam reminders scheduled daily at 18:00 {SCHOOL_TZ.key}.")
             self.poll_task = asyncio.create_task(self.poll_forever())
             self.reminder_task = asyncio.create_task(self.reminder_forever())
@@ -553,7 +557,7 @@ class UntisDiscordBot(commands.Bot):
         await log_slash_command(interaction)
 
     async def on_message(self, message):
-        if message.author.bot or message.guild is None:
+        if message.author.bot:
             return
         try:
             tokens = shlex.split(message.content)
@@ -563,6 +567,13 @@ class UntisDiscordBot(commands.Bot):
                 await log_homework_command(message, error="Invalid quoting.")
             return
         if not tokens or tokens[0].casefold() != ".hw":
+            return
+
+        if message.guild is None and message.author.id != BOT_OWNER_ID:
+            await message.channel.send(
+                "Only the configured bot owner can use `.hw` in direct messages.",
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
             return
 
         error = None
@@ -617,7 +628,8 @@ class UntisDiscordBot(commands.Bot):
     def remember_alert_channel(self, interaction):
         channel = interaction.channel
         guild = interaction.guild
-        if guild is None or channel is None:
+        # Commands run in a DM must never move alerts out of the server channel.
+        if guild is None or channel is None or isinstance(channel, discord.DMChannel):
             return
         member = guild.me
         if member is None or not channel.permissions_for(member).send_messages:
@@ -1087,7 +1099,7 @@ async def restart_command(interaction: discord.Interaction):
     os.execv(sys.executable, [sys.executable, *sys.argv])
 
 
-@bot.tree.command(name="check", description="Check WebUntis now and post any changes in this channel")
+@bot.tree.command(name="check", description="Check WebUntis now and post any changes in the alert channel")
 @app_commands.choices(length=[
     app_commands.Choice(name="Normal · 3 weeks", value="normal"),
     app_commands.Choice(name="Full · 1 month back, 5 months ahead", value="full"),
@@ -1103,7 +1115,8 @@ async def check_command(interaction: discord.Interaction, length: app_commands.C
         if result["initial"]:
             message = f"Saved the first {range_label} WebUntis snapshot. Changes will be posted in the server channel."
         elif result["changes"]:
-            message = f"Found {result['changes']} change(s) within {range_label}; posted them in this channel."
+            where = "the server alert channel" if interaction.guild is None else "this channel"
+            message = f"Found {result['changes']} change(s) within {range_label}; posted them in {where}."
         else:
             message = f"Checked the {range_label} window; nothing has changed."
     except Exception as exc:

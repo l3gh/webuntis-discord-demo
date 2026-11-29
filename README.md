@@ -4,7 +4,7 @@ A Python bot that brings your WebUntis timetable into Discord. If a lesson gets 
 
 `/timetable` sends the week's timetable as an image. `/homework` shows what's due, and `/exams` lists upcoming exams. At 18:00, the bot posts homework and exams due tomorrow and pings the owner if there's anything to report.
 
-It runs on your own computer or server and uses one WebUntis account. Everyone in the channel sees that account's school data, so use a private server or a channel you're happy to share it with. Separate accounts for individual Discord members are not supported.
+It runs on your own computer or server and uses one WebUntis account. Everyone in the channel sees that account's school data, so use a private server or a channel you're happy to share it with. Members who share a server with the bot can also use slash commands in DMs under the same access rules. Only the configured bot owner can use `.hw` in DMs. Separate accounts for individual Discord members are not supported.
 
 ## Try it without an account
 
@@ -41,7 +41,7 @@ Setup asks for your WebUntis subdomain, school name, username and password, plus
    DISCORD_BOT_TOKEN="your-bot-token"
    ```
 
-2. Enable Message Content Intent in the bot's developer settings. The `.hw` message command needs it.
+2. Enable Message Content Intent in the bot's developer settings. The `.hw` message command needs it, including in DMs.
 3. Invite the bot to your server with the `bot` and `applications.commands` scopes. Give it permission to view the intended channel, send messages, embed links and attach files.
 4. Set `BOT_OWNER_ID` in [discord_bot.py](discord_bot.py) to your own Discord user ID. This controls who can use `/restart` and who gets pinged by evening reminders.
 
@@ -53,7 +53,7 @@ python discord_bot.py
 
 Run `/check` in the channel where you want alerts. The first check saves the current timetable so the bot can spot changes on later checks.
 
-Using `/timetable`, `/homework`, `/exams`, `/status` or `/check` in another server channel moves alerts to that channel.
+Using `/timetable`, `/homework`, `/exams`, `/status` or `/check` in another server channel moves alerts to that channel. Using them in a DM with the bot does not move alerts; they stay in the server channel. The bot is installable to servers only, not to individual user accounts.
 
 Leave the process running for automatic checks and reminders. Choose either the Discord bot or the standalone webhook watcher. They share the same saved timetable.
 
