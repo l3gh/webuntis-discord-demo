@@ -934,17 +934,19 @@ async def command_error(interaction: discord.Interaction, error: app_commands.Ap
             message = f"That command failed: {str(error)[:1200]}"
             if name in {"check", "status"}:
                 await sender(embed=discord.Embed(description=message, color=FAVICON_COLOR), ephemeral=True)
+            elif name == "timetable" and interaction.context.private_channel and interaction.response.is_done():
+                await interaction.edit_original_response(content="Couldn't show the timetable.")
             else:
                 await sender(message, ephemeral=interaction.context.private_channel)
     finally:
         await log_slash_command(interaction, error=command_error_detail(error))
 
 
-async def get_snapshot(interaction):
+async def get_snapshot(interaction, *, share_reply=False):
     bot.remember_alert_channel(interaction)
     if bot.snapshot is not None:
         return bot.snapshot
-    await interaction.response.defer(thinking=True, ephemeral=interaction.context.private_channel)
+    await interaction.response.defer(thinking=True, ephemeral=interaction.context.private_channel and not share_reply)
     result = await bot.poll_once(notify=False)
     return result["snapshot"]
 
@@ -965,7 +967,7 @@ async def timetable_command(
     week: app_commands.Choice[int] | None = None,
     mode: app_commands.Choice[str] | None = None,
 ):
-    snapshot = await get_snapshot(interaction)
+    snapshot = await get_snapshot(interaction, share_reply=True)
     today = snapshot["today"]
     monday = today - timedelta(days=today.weekday()) + timedelta(weeks=week.value if week else 0)
     image = await asyncio.to_thread(
@@ -975,9 +977,9 @@ async def timetable_command(
     )
     file = discord.File(BytesIO(image), filename=f"webuntis-week-{mode.value if mode else 'light'}.png")
     if interaction.response.is_done():
-        await interaction.followup.send(file=file, ephemeral=interaction.context.private_channel)
+        await interaction.followup.send(file=file)
     else:
-        await interaction.response.send_message(file=file, ephemeral=interaction.context.private_channel)
+        await interaction.response.send_message(file=file)
 
 
 @bot.tree.command(name="homework", description="Show homework due from the linked WebUntis account")

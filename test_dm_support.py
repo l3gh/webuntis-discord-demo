@@ -1,4 +1,5 @@
 import unittest
+from datetime import date
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -60,6 +61,46 @@ class DirectMessageSupportTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(bot.bot, "poll_once", AsyncMock(return_value={"snapshot": snapshot})):
             self.assertIs(await bot.get_snapshot(interaction), snapshot)
         interaction.response.defer.assert_awaited_once_with(thinking=True, ephemeral=True)
+
+    async def test_timetable_is_shared_in_other_dms_with_or_without_a_cached_snapshot(self):
+        snapshot = {
+            "today": date(2026, 11, 29), "end": date(2026, 12, 31),
+            "timetable": [], "entity_names": {}, "homework": [], "exams": [],
+        }
+        for cached in (True, False):
+            with self.subTest(cached=cached):
+                interaction = SimpleNamespace(
+                    guild=None, channel=None, context=SimpleNamespace(private_channel=True),
+                    response=SimpleNamespace(
+                        is_done=Mock(return_value=not cached), defer=AsyncMock(), send_message=AsyncMock(),
+                    ),
+                    followup=SimpleNamespace(send=AsyncMock()),
+                )
+                with patch.object(bot.bot, "snapshot", snapshot if cached else None), \
+                        patch.object(bot.bot, "poll_once", AsyncMock(return_value={"snapshot": snapshot})), \
+                        patch.object(bot.untis, "timetable_png", return_value=b"test timetable"):
+                    await bot.timetable_command.callback(interaction)
+                if cached:
+                    interaction.response.defer.assert_not_awaited()
+                    sender = interaction.response.send_message
+                else:
+                    interaction.response.defer.assert_awaited_once_with(thinking=True, ephemeral=False)
+                    sender = interaction.followup.send
+                sender.assert_awaited_once()
+                self.assertFalse(sender.await_args.kwargs.get("ephemeral", False))
+                sender.await_args.kwargs["file"].close()
+
+    async def test_deferred_public_timetable_error_does_not_share_error_details(self):
+        interaction = SimpleNamespace(
+            command=bot.timetable_command, context=SimpleNamespace(private_channel=True),
+            response=SimpleNamespace(is_done=Mock(return_value=True)),
+            followup=SimpleNamespace(send=AsyncMock()),
+            edit_original_response=AsyncMock(),
+        )
+        with patch.object(bot, "log_slash_command", new_callable=AsyncMock):
+            await bot.command_error(interaction, RuntimeError("WebUntis account details"))
+        interaction.edit_original_response.assert_awaited_once_with(content="Couldn't show the timetable.")
+        interaction.followup.send.assert_not_awaited()
 
     def test_intents_include_dm_messages(self):
         self.assertTrue(bot.bot.intents.dm_messages)
