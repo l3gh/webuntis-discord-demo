@@ -54,7 +54,7 @@ class ExamCommandTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(bot, "get_snapshot", AsyncMock(return_value=snapshot)):
             await bot.exams_command.callback(interaction)
         interaction.response.send_message.assert_not_awaited()
-        self.assertTrue(interaction.followup.send.await_args.kwargs["ephemeral"])
+        self.assertFalse(interaction.followup.send.await_args.kwargs.get("ephemeral", False))
         embed = interaction.followup.send.await_args.kwargs["embed"]
         self.assertLess(embed.description.index("Earlier"), embed.description.index("Later"))
         self.assertNotIn("Outside", embed.description)

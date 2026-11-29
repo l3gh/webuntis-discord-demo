@@ -923,9 +923,13 @@ bot = UntisDiscordBot()
 @bot.tree.error
 async def command_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
     name = interaction.command.name if interaction.command else None
-    sender = interaction.followup.send if interaction.response.is_done() else interaction.response.send_message
+    responded = interaction.response.is_done()
+    sender = interaction.followup.send if responded else interaction.response.send_message
     try:
-        if name in {"announcements", "absences", "timetable-lookup"}:
+        if name in {"announcements", "absences", "timetable-lookup", "timetable", "homework", "exams"} and responded and interaction.context.private_channel:
+            print(f"Shared command failed: {type(error).__name__}", file=sys.stderr)
+            await sender("I couldn't load that from WebUntis. Try again in a moment.")
+        elif name in {"announcements", "absences", "timetable-lookup"}:
             print(f"School command failed: {type(error).__name__}", file=sys.stderr)
             await sender(embed=discord.Embed(description="I couldn't load that from WebUntis. Try again in a moment.",
                                              color=FAVICON_COLOR), ephemeral=True)
@@ -934,19 +938,17 @@ async def command_error(interaction: discord.Interaction, error: app_commands.Ap
             message = f"That command failed: {str(error)[:1200]}"
             if name in {"check", "status"}:
                 await sender(embed=discord.Embed(description=message, color=FAVICON_COLOR), ephemeral=True)
-            elif name == "timetable" and interaction.context.private_channel and interaction.response.is_done():
-                await interaction.edit_original_response(content="Couldn't show the timetable.")
             else:
                 await sender(message, ephemeral=interaction.context.private_channel)
     finally:
         await log_slash_command(interaction, error=command_error_detail(error))
 
 
-async def get_snapshot(interaction, *, share_reply=False):
+async def get_snapshot(interaction):
     bot.remember_alert_channel(interaction)
     if bot.snapshot is not None:
         return bot.snapshot
-    await interaction.response.defer(thinking=True, ephemeral=interaction.context.private_channel and not share_reply)
+    await interaction.response.defer(thinking=True)
     result = await bot.poll_once(notify=False)
     return result["snapshot"]
 
@@ -967,7 +969,7 @@ async def timetable_command(
     week: app_commands.Choice[int] | None = None,
     mode: app_commands.Choice[str] | None = None,
 ):
-    snapshot = await get_snapshot(interaction, share_reply=True)
+    snapshot = await get_snapshot(interaction)
     today = snapshot["today"]
     monday = today - timedelta(days=today.weekday()) + timedelta(weeks=week.value if week else 0)
     image = await asyncio.to_thread(
@@ -995,9 +997,9 @@ async def homework_command(interaction: discord.Interaction, mode: app_commands.
     )
     file = discord.File(BytesIO(image), filename=f"webuntis-homework-{mode.value if mode else 'light'}.png")
     if interaction.response.is_done():
-        await interaction.followup.send(file=file, ephemeral=interaction.context.private_channel)
+        await interaction.followup.send(file=file)
     else:
-        await interaction.response.send_message(file=file, ephemeral=interaction.context.private_channel)
+        await interaction.response.send_message(file=file)
 
 
 @bot.tree.command(name="exams", description="List upcoming exams from the linked WebUntis account")
@@ -1010,22 +1012,23 @@ async def exams_command(interaction: discord.Interaction):
     items.sort(key=lambda item: str(item.get("examDate") or item.get("date") or ""))
     for index, embed in enumerate(exam_embeds(items, snapshot["entity_names"], week_start, snapshot["exam_end"])):
         if index == 0 and not interaction.response.is_done():
-            await interaction.response.send_message(embed=embed, ephemeral=interaction.context.private_channel)
+            await interaction.response.send_message(embed=embed)
         else:
-            await interaction.followup.send(embed=embed, ephemeral=interaction.context.private_channel)
+            await interaction.followup.send(embed=embed)
 
 
-@bot.tree.command(name="announcements", description="Read today's public WebUntis school announcements privately")
+@bot.tree.command(name="announcements", description="Read today's public WebUntis school announcements")
 async def announcements_command(interaction: discord.Interaction):
-    await interaction.response.defer(thinking=True, ephemeral=True)
+    ephemeral = not interaction.context.private_channel
+    await interaction.response.defer(thinking=True, ephemeral=ephemeral)
     announcements = await asyncio.to_thread(fetch_announcements)
     if not announcements:
         embed = discord.Embed(title="School announcements", description="No announcements today.", color=FAVICON_COLOR)
-        await interaction.followup.send(embed=embed, ephemeral=True)
+        await interaction.followup.send(embed=embed, ephemeral=ephemeral)
         return
     for announcement in announcements:
         for embed in announcement_embeds(announcement):
-            await interaction.followup.send(embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            await interaction.followup.send(embed=embed, ephemeral=ephemeral, allowed_mentions=discord.AllowedMentions.none())
 
 
 async def require_owner(interaction):
@@ -1037,19 +1040,20 @@ async def require_owner(interaction):
     return False
 
 
-@bot.tree.command(name="absences", description="View your own WebUntis absences privately")
+@bot.tree.command(name="absences", description="View your own WebUntis absences")
 @app_commands.describe(days="Number of days to look back, including today. Defaults to 30.")
 async def absences_command(interaction: discord.Interaction, days: app_commands.Range[int, 1, 366] = 30):
     if not await require_owner(interaction):
         return
-    await interaction.response.defer(thinking=True, ephemeral=True)
+    ephemeral = not interaction.context.private_channel
+    await interaction.response.defer(thinking=True, ephemeral=ephemeral)
     end = untis.school_today()
     start = end - timedelta(days=days - 1)
     try:
         absences = await asyncio.to_thread(fetch_absences, start, end)
     except school_info.SchoolInfoUnavailable as error:
         embed = discord.Embed(title="Absences", description=str(error), color=FAVICON_COLOR)
-        await interaction.followup.send(embed=embed, ephemeral=True)
+        await interaction.followup.send(embed=embed, ephemeral=ephemeral)
         await report_slash_failure(interaction, command_error_detail(error))
         return
     absences.sort(key=lambda item: (
@@ -1059,10 +1063,10 @@ async def absences_command(interaction: discord.Interaction, days: app_commands.
     for page in split_message(description, limit=3500):
         embed = discord.Embed(title="Absences", description=page, color=FAVICON_COLOR)
         embed.set_footer(text=f"{untis.date_label(untis.normal_date(start))} to {untis.date_label(untis.normal_date(end))}")
-        await interaction.followup.send(embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        await interaction.followup.send(embed=embed, ephemeral=ephemeral, allowed_mentions=discord.AllowedMentions.none())
 
 
-@bot.tree.command(name="timetable-lookup", description="Privately look up a student or class timetable in WebUntis")
+@bot.tree.command(name="timetable-lookup", description="Look up a student or class timetable in WebUntis")
 @app_commands.describe(student="Student's full name as shown in WebUntis",
                        class_name="Exact class name, also used if the student timetable is unavailable",
                        week="Weeks ahead, where 0 is this week")
@@ -1070,14 +1074,15 @@ async def timetable_lookup_command(interaction: discord.Interaction, student: st
                                    class_name: str | None = None, week: app_commands.Range[int, 0, 4] = 0):
     if not await require_owner(interaction):
         return
-    await interaction.response.defer(thinking=True, ephemeral=True)
+    ephemeral = not interaction.context.private_channel
+    await interaction.response.defer(thinking=True, ephemeral=ephemeral)
     today = untis.school_today()
     monday = today - timedelta(days=today.weekday()) + timedelta(weeks=week)
     try:
         label, image, used_class = await asyncio.to_thread(render_timetable_lookup, student, class_name, monday)
     except school_info.SchoolInfoUnavailable as error:
         embed = discord.Embed(title="Timetable lookup", description=str(error), color=FAVICON_COLOR)
-        await interaction.followup.send(embed=embed, ephemeral=True)
+        await interaction.followup.send(embed=embed, ephemeral=ephemeral)
         await report_slash_failure(interaction, command_error_detail(error))
         return
     filename = "webuntis-timetable.png"
@@ -1085,7 +1090,7 @@ async def timetable_lookup_command(interaction: discord.Interaction, student: st
     if used_class:
         embed.description = "The student timetable was unavailable. This is the class timetable."
     embed.set_image(url=f"attachment://{filename}")
-    await interaction.followup.send(embed=embed, file=discord.File(BytesIO(image), filename=filename), ephemeral=True)
+    await interaction.followup.send(embed=embed, file=discord.File(BytesIO(image), filename=filename), ephemeral=ephemeral)
 
 
 @bot.tree.command(name="status", description="Check when the bot last reached WebUntis")

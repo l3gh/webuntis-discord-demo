@@ -51,17 +51,6 @@ class DirectMessageSupportTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await bot.bot.tree.interaction_check(interaction), allowed)
                 self.assertEqual(interaction.response.send_message.await_count, int(not allowed))
 
-    async def test_snapshot_deferral_is_private_in_other_dms(self):
-        interaction = SimpleNamespace(
-            guild=None, channel=None, context=SimpleNamespace(private_channel=True),
-            response=SimpleNamespace(defer=AsyncMock()),
-        )
-        snapshot = {}
-        with patch.object(bot.bot, "snapshot", None), \
-                patch.object(bot.bot, "poll_once", AsyncMock(return_value={"snapshot": snapshot})):
-            self.assertIs(await bot.get_snapshot(interaction), snapshot)
-        interaction.response.defer.assert_awaited_once_with(thinking=True, ephemeral=True)
-
     async def test_timetable_is_shared_in_other_dms_with_or_without_a_cached_snapshot(self):
         snapshot = {
             "today": date(2026, 11, 29), "end": date(2026, 12, 31),
@@ -84,7 +73,7 @@ class DirectMessageSupportTests(unittest.IsolatedAsyncioTestCase):
                     interaction.response.defer.assert_not_awaited()
                     sender = interaction.response.send_message
                 else:
-                    interaction.response.defer.assert_awaited_once_with(thinking=True, ephemeral=False)
+                    interaction.response.defer.assert_awaited_once_with(thinking=True)
                     sender = interaction.followup.send
                 sender.assert_awaited_once()
                 self.assertFalse(sender.await_args.kwargs.get("ephemeral", False))
@@ -95,12 +84,10 @@ class DirectMessageSupportTests(unittest.IsolatedAsyncioTestCase):
             command=bot.timetable_command, context=SimpleNamespace(private_channel=True),
             response=SimpleNamespace(is_done=Mock(return_value=True)),
             followup=SimpleNamespace(send=AsyncMock()),
-            edit_original_response=AsyncMock(),
         )
         with patch.object(bot, "log_slash_command", new_callable=AsyncMock):
             await bot.command_error(interaction, RuntimeError("WebUntis account details"))
-        interaction.edit_original_response.assert_awaited_once_with(content="Couldn't show the timetable.")
-        interaction.followup.send.assert_not_awaited()
+        interaction.followup.send.assert_awaited_once_with("I couldn't load that from WebUntis. Try again in a moment.")
 
     def test_intents_include_dm_messages(self):
         self.assertTrue(bot.bot.intents.dm_messages)

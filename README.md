@@ -55,7 +55,7 @@ Run `/check` in the channel where you want alerts. The first check saves the cur
 
 Using `/timetable`, `/homework`, `/exams`, `/status` or `/check` in another server channel moves alerts to that channel. Using them in a DM with the bot does not move alerts; they stay in the server channel.
 
-To use slash commands in DMs with other people or in group DMs, enable User Install with the `applications.commands` scope in the Developer Portal. The configured owner can then choose **Add to My Apps** from the app's install link. A personal install grants the owner access in the bot's DM, other DMs, and group DMs. In chats with other people, `/timetable` shares the timetable image with everyone in the chat. Other commands reply only to the owner.
+To use slash commands in DMs with other people or in group DMs, enable User Install with the `applications.commands` scope in the Developer Portal. The configured owner can then choose **Add to My Apps** from the app's install link. A personal install grants the owner access in the bot's DM, other DMs, and group DMs. In chats with other people, `/status`, `/check`, and `/restart` reply only to the owner. The other slash commands share their results with everyone in the chat, including absence records and timetable lookups.
 
 Leave the process running for automatic checks and reminders. Choose either the Discord bot or the standalone webhook watcher. They share the same saved timetable.
 
