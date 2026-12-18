@@ -2,7 +2,7 @@
 
 A Python bot that brings your WebUntis timetable into Discord. If a lesson gets cancelled or changes rooms, it posts the change in your server. You can also pull up your timetable, homework and exams without opening WebUntis.
 
-`/timetable` sends the week's timetable as an image. `/homework` shows what's due, and `/exams` lists upcoming exams. At 18:00, the bot posts homework and exams due tomorrow and pings the owner if there's anything to report.
+`/timetable` sends the week's timetable as an image. `/homework` shows what's due, and `/exams` lists upcoming exams. By default, at 18:00 in the saved alert channel, the bot posts homework and exams due tomorrow and pings the owner if there's anything to report.
 
 It runs on your own computer or server and uses one WebUntis account. Everyone in the channel sees that account's school data, so use a private server or a channel you're happy to share it with. Members who share a server with the bot can also use slash commands in DMs under the same access rules. Only the configured bot owner can use `.hw` in DMs. Separate accounts for individual Discord members are not supported.
 
@@ -51,15 +51,28 @@ Setup asks for your WebUntis subdomain, school name, username and password, plus
 python discord_bot.py
 ```
 
-Run `/check` in the channel where you want alerts. The first check saves the current timetable so the bot can spot changes on later checks.
-
-Using `/timetable`, `/homework`, `/exams`, `/status` or `/check` in another server channel moves alerts to that channel. Using them in a DM with the bot does not move alerts; they stay in the server channel.
+The first successful collection saves a baseline. If there is no saved alert channel, the bot owner can initialize the original alerts and reminders by running `/check` in the intended private text channel. Existing destinations stay pinned. Commands in other channels or DMs cannot move them. The bot never chooses another writable channel automatically.
 
 To use slash commands in DMs with other people or in group DMs, enable User Install with the `applications.commands` scope in the Developer Portal. The configured owner can then choose **Add to My Apps** from the app's install link. A personal install grants the owner access in the bot's DM, other DMs, and group DMs. In chats with other people, `/status`, `/check`, and `/restart` reply only to the owner. The other slash commands share their results with everyone in the chat, including absence records and timetable lookups.
 
 Leave the process running for automatic checks and reminders. Choose either the Discord bot or the standalone webhook watcher. They share the same saved timetable.
 
 Timetable alerts name the change, such as a cancellation, teacher substitution, room change or moved lesson. Each alert shows the previous and new values for every changed field. If several things change in one lesson, all labels appear together above its details. A lesson disappearing from the timetable is labelled "Removed from timetable"; cancellations require an explicit WebUntis cancellation status. When WebUntis supplies a unique lesson ID, moving the lesson produces one alert instead of a removal and addition.
+
+## Configure schedules
+
+Run one bot process per private installation directory. Each installation uses one WebUntis account. Confirm that `BOT_OWNER_ID` in the Discord bot matches its owner. Keep the saved state with that account. The bot stores settings, queued changes and delivery progress in `schedules.json` and the last successful collection in `plan_state.json`. Protect both files like the credentials.
+
+1. Approve only text channels whose entire audience may see this account's data. In the process environment or private `.env`, set `WEBUNTIS_SCHEDULE_CHANNELS=111:222,111:333,444:555` using real `guild_id:channel_id` pairs. Restart the bot to reload approvals and sync commands. Adding a pair alone schedules no posts. Give the bot View Channel and Send Messages, plus Attach Files for images.
+2. Run `/schedules` in an approved channel with **Manage Server** or as the bot owner. Each server manages its own tasks. The owner can also manage an existing legacy destination. The channel picker may show other channels, but the bot checks approval, guild and permissions before accepting a destination and again before posting. The approval list covers scheduling only. Keep the bot in trusted servers because existing interactive school commands still share account data.
+3. Choose homework or exams due tomorrow, timetable changes, or a weekly image of the following Monday's week. Set **Timing** in Vienna time using comma-separated weekdays (Monday 1 through Sunday 7). Changes can post on detection (`instant`) or accumulate for a scheduled digest. Choose light and/or dark timetable images and optionally ping the bot owner. Reminder images cover the week containing tomorrow. Empty reminders are skipped.
+4. Choose **Resume**, then **Preview** and **Save**. The private preview uses the next scheduled date or queued changes (falling back to the last detected change). It suppresses pings and shows the collection timestamp when there is content. Edits require a fresh preview before enabling. **Pause** takes effect on Save and discards queued changes for that task. **Back** discards edits.
+
+Existing reminders stay combined at 18:00 daily until customized. Legacy homework and exam change alerts continue in the original destination. Customizing timetable changes replaces that server's legacy timetable alerts. New tasks start paused. To revoke access, pause the task and remove its approval. The original saved channel remains trusted independently, so retire it separately when changing accounts or audiences.
+
+Only the owner sees **Global collection**, including in DMs. Auto checks every five minutes on weekdays from 06:00 to 15:00 Vienna time and every 15 minutes otherwise. Set a fixed 5–1440 minute interval or use `auto`. **Run now** and `/check` can collect even while automatic polling is paused. Scheduled posts continue using the last saved data during a pause or outage. No preview, server setting or reminder starts collection.
+
+Timed posts run during the selected local minute, once per task per date. Missed minutes and nonexistent spring clock times are skipped. The repeated autumn hour uses its first occurrence. Queued changes survive restarts. A crash between Discord accepting a message and the local delivery record being saved can still repeat it.
 
 ## Commands
 
@@ -74,7 +87,8 @@ Timetable alerts name the change, such as a cancellation, teacher substitution, 
 | `.hw` | Homework due from today through the next four weeks. |
 | `.hw help` | Options for subject and date filters. |
 | `/status` | Last successful check and latest error, visible only to you. |
-| `/check` | Check now and post detected changes in this channel; the command acknowledgement is visible only to you. |
+| `/schedules` | Private server settings for authorized managers and the owner. |
+| `/check` | Owner only. Collect now and route changes to configured destinations. |
 | `/restart` | Restart the bot; restricted to the configured owner. |
 
 For `/timetable-lookup`, supply `class_name` to look up a class directly or alongside `student` as a fallback. Individual student lookup requires the linked account to have permission to list students and view their timetables. Other Discord users do not need to provide a WebUntis login.

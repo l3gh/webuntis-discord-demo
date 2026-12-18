@@ -66,7 +66,7 @@ class DirectMessageSupportTests(unittest.IsolatedAsyncioTestCase):
                     followup=SimpleNamespace(send=AsyncMock()),
                 )
                 with patch.object(bot.bot, "snapshot", snapshot if cached else None), \
-                        patch.object(bot.bot, "poll_once", AsyncMock(return_value={"snapshot": snapshot})), \
+                        patch.object(bot, "fetch_snapshot", return_value=snapshot), \
                         patch.object(bot.untis, "timetable_png", return_value=b"test timetable"):
                     await bot.timetable_command.callback(interaction)
                 if cached:
@@ -121,7 +121,7 @@ class DirectMessageSupportTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_check_message_from_dm_mentions_server_alert_channel(self):
         interaction = SimpleNamespace(
-            guild=None, channel=None, user=None, command=None,
+            guild=None, channel=None, user=SimpleNamespace(id=bot.BOT_OWNER_ID), command=None,
             response=SimpleNamespace(defer=AsyncMock()), followup=SimpleNamespace(send=AsyncMock()))
         poll = AsyncMock(return_value={"initial": False, "changes": 2})
         with patch.object(bot.bot, "remember_alert_channel"), patch.object(bot.bot, "poll_once", poll):
