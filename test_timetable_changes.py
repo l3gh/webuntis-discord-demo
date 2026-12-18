@@ -176,7 +176,10 @@ class TimetablePollTests(unittest.IsolatedAsyncioTestCase):
             self.stack.enter_context(patch.object(owner, key, root / filename))
         for key in ("snapshot", "last_checked", "last_error"):
             self.stack.enter_context(patch.object(app.bot, key, None))
+        self.stack.enter_context(patch.object(app.bot.scheduler, "path", root / "schedules.json"))
+        self.stack.enter_context(patch.object(app.bot.scheduler, "data", {}))
         self.log = self.stack.enter_context(patch.object(app, "log_event", AsyncMock()))
+        self.stack.enter_context(patch.object(app.bot.scheduler, "log", self.log))
         self.channel = SimpleNamespace(send=AsyncMock())
         self.stack.enter_context(patch.object(app.bot, "get_alert_channel", AsyncMock(return_value=self.channel)))
         self.today = date(2026, 11, 16)
@@ -204,6 +207,27 @@ class TimetablePollTests(unittest.IsolatedAsyncioTestCase):
         second = await app.bot.poll_once()
         self.assertEqual(second["changes"], 0)
         self.assertEqual(self.channel.send.await_count, 1)
+
+    async def test_configured_changes_replace_legacy_and_restore_saved_collection(self):
+        self.baseline([lesson()])
+        self.fresh["timetable"] = [lesson(code="cancelled")]
+        self.channel.guild = SimpleNamespace(id=1)
+        scheduler = app.bot.scheduler
+        self.stack.enter_context(patch.object(scheduler, "pairs", {(1, 12)}))
+        scheduler.put(1, "changes", app.schedules.default_task("changes", 12))
+        await app.bot.poll_once()
+        self.channel.send.assert_not_awaited()
+        checked = app.bot.last_checked
+        app.bot.snapshot = app.bot.last_checked = None
+        app.bot.restore_snapshot()
+        self.assertEqual(app.bot.last_checked, checked)
+        self.assertEqual(app.bot.snapshot, self.fresh)
+        with patch.object(scheduler, "destination", return_value=self.channel):
+            await scheduler.tick(checked)
+            await scheduler.tick(checked)
+        self.channel.send.assert_awaited_once()
+        self.assertIn("Lesson cancelled", self.channel.send.await_args.kwargs["content"])
+        self.fetch.assert_called_once()
 
     async def test_failed_delivery_keeps_old_baseline_for_retry(self):
         self.baseline([lesson()])

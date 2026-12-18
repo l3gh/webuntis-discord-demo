@@ -12,7 +12,7 @@ class PrivateCommandTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(logging.stop)
 
     def interaction(self):
-        return SimpleNamespace(data=None, command=None, guild=None, channel=None, user=None,
+        return SimpleNamespace(data=None, command=None, guild=None, channel=None, user=SimpleNamespace(id=bot.BOT_OWNER_ID),
                                response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock(), is_done=Mock(return_value=False)),
                                followup=SimpleNamespace(send=AsyncMock()))
 

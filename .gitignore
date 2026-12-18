@@ -19,3 +19,4 @@ webuntis-watcher.service
 
 # Local icon assets
 *.ico
+schedules.json*

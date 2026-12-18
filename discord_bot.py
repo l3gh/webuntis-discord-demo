@@ -23,6 +23,8 @@ from discord.ext import commands
 
 import legacy_bot as untis
 import school_info
+import schedules
+from schedule_ui import ScheduleView
 
 ROOT = Path(__file__).resolve().parent
 PLAN_STATE = ROOT / "plan_state.json"
@@ -30,8 +32,6 @@ CHANNEL_STATE = ROOT / "discord_channel.json"
 REMINDER_STATE = ROOT / "reminder_state.json"
 ANNOUNCEMENT_STATE = ROOT / "announcement_state.json"
 ANNOUNCEMENT_CHANNEL_SETTING = "WEBUNTIS_ANNOUNCEMENT_CHANNEL_ID"
-POLL_SECONDS = 900
-FAST_POLL_SECONDS = 300
 LOOKAHEAD_DAYS = 21
 TIMETABLE_LOOKAHEAD_DAYS = 35
 NORMAL_CHECK_DAYS = 21
@@ -540,6 +540,22 @@ class UntisDiscordBot(commands.Bot):
         self.last_error = None
         self.poll_task = None
         self.started = False
+        self.poll_lock = asyncio.Lock()
+        config = untis.load_config() or {}
+        setting = "WEBUNTIS_SCHEDULE_CHANNELS"
+        self.scheduler = schedules.Scheduler(
+            self, ROOT / "schedules.json", BOT_OWNER_ID,
+            schedules.allowed_pairs(os.getenv(setting, config.get(setting, ""))), save_json,
+            {"homework": homework_description, "exams": exam_description}, split_message, log_event)
+
+    def restore_snapshot(self):
+        if PLAN_STATE.exists():
+            plan = json.loads(PLAN_STATE.read_text("utf-8"))
+            if "snapshot" in plan:
+                self.snapshot = plan["snapshot"]
+                for key in ("today", "end", "plan_end", "exam_end"):
+                    self.snapshot[key] = datetime.fromisoformat(self.snapshot[key]).date()
+                self.last_checked = datetime.fromisoformat(plan["checked_at"])
 
     async def setup_hook(self):
         synced = await self.tree.sync()
@@ -561,7 +577,14 @@ class UntisDiscordBot(commands.Bot):
         if not self.started:
             self.started = True
             print("Discord bot connected; slash commands and .hw work in the server and in DMs with the bot; change alerts are posted in the server channel.")
-            print(f"Due-tomorrow homework/exam reminders scheduled daily at 18:00 {SCHOOL_TZ.key}.")
+            self.restore_snapshot()
+            self.scheduler.bind_legacy(self.get_channel(self.alert_channel_id) if self.alert_channel_id else None)
+            if REMINDER_STATE.exists() and "sent" not in self.scheduler.data:
+                last = json.loads(REMINDER_STATE.read_text("utf-8")).get("last_sent_for")
+                if last:
+                    self.scheduler.data["sent"] = {f"{gid}/{key}": last for gid in self.scheduler.legacy
+                                                   for key in ("homework", "exams")}
+                    self.scheduler.persist()
             self.poll_task = asyncio.create_task(self.poll_forever())
             self.reminder_task = asyncio.create_task(self.reminder_forever())
             self.announcement_task = asyncio.create_task(self.announcements_forever())
@@ -646,43 +669,26 @@ class UntisDiscordBot(commands.Bot):
         # Commands run in a DM must never move alerts out of the server channel.
         if guild is None or channel is None or isinstance(channel, discord.DMChannel):
             return
-        member = guild.me
-        if member is None or not channel.permissions_for(member).send_messages:
+        if interaction.user.id != BOT_OWNER_ID or self.alert_channel_id or not isinstance(channel, discord.TextChannel):
+            return
+        if not guild.me or not channel.permissions_for(guild.me).send_messages:
             return
         self.alert_channel_id = channel.id
+        self.scheduler.bind_legacy(channel)
         save_json(CHANNEL_STATE, {"channel_id": channel.id})
 
     async def get_alert_channel(self):
-        if self.alert_channel_id is not None:
+        if self.alert_channel_id:
             channel = self.get_channel(int(self.alert_channel_id))
-            if channel is None:
-                try:
-                    channel = await self.fetch_channel(int(self.alert_channel_id))
-                except (discord.NotFound, discord.Forbidden, discord.HTTPException, ValueError):
-                    channel = None
-            if channel is not None and hasattr(channel, "send"):
-                guild = getattr(channel, "guild", None)
-                member = guild.me if guild is not None else None
-                if member is not None and channel.permissions_for(member).send_messages:
-                    return channel
-                self.alert_channel_id = None
-
-        # If nobody has used a command yet, select the first writable text
-        # channel in the installed server so automatic alerts still have a home.
-        for guild in self.guilds:
-            member = guild.me
-            if member is None:
-                continue
-            channels = ([guild.system_channel] if guild.system_channel else []) + list(guild.text_channels)
-            for channel in channels:
-                if channel is None or not channel.permissions_for(member).send_messages:
-                    continue
-                self.alert_channel_id = channel.id
-                save_json(CHANNEL_STATE, {"channel_id": channel.id})
+            if isinstance(channel, discord.TextChannel) and channel.guild.me and channel.permissions_for(channel.guild.me).send_messages:
                 return channel
         return None
 
     async def poll_once(self, notify=True, length="normal"):
+        async with self.poll_lock:
+            return await self._collect(notify, length)
+
+    async def _collect(self, notify, length):
         full = length == "full"
         fresh = await asyncio.to_thread(fetch_snapshot, full)
         old_timetable = json.loads(untis.STATE.read_text("utf-8")) if untis.STATE.exists() else None
@@ -727,6 +733,7 @@ class UntisDiscordBot(commands.Bot):
                     escape=lambda value: discord.utils.escape_markdown(discord.utils.escape_mentions(str(value))),
                 ))
 
+        timetable_lines = lines.copy()
         if old_plan is None:
             initial = True
         else:
@@ -765,18 +772,18 @@ class UntisDiscordBot(commands.Bot):
         # Persist only after public channel notifications succeed, so a temporary
         # Discord failure does not silently discard changes before the next poll.
         if notify and not initial and lines:
-            message = f"<@{BOT_OWNER_ID}> **WebUntis update**\n" + "\n\n".join(f"**{kind}**\n{detail}" for kind, detail in lines)
             channel = await self.get_alert_channel()
-            if channel is None:
-                raise RuntimeError("No writable text channel found. Give the bot Send Messages permission in its server.")
-            for chunk in split_message(message):
-                await channel.send(
-                    chunk,
-                    allowed_mentions=discord.AllowedMentions(
-                        everyone=False, roles=False, replied_user=False,
-                        users=[discord.Object(id=BOT_OWNER_ID)],
-                    ),
-                )
+            legacy_lines = lines
+            if channel:
+                gid = getattr(getattr(channel, "guild", None), "id", None)
+                if "changes" in self.scheduler.data.get(str(gid), {}):
+                    legacy_lines = lines[len(timetable_lines):]
+            if channel and legacy_lines:
+                message = f"<@{BOT_OWNER_ID}> **WebUntis update**\n" + "\n\n".join(
+                    f"**{kind}**\n{detail}" for kind, detail in legacy_lines)
+                for chunk in split_message(message):
+                    await channel.send(chunk, allowed_mentions=discord.AllowedMentions(
+                        everyone=False, roles=False, replied_user=False, users=[discord.Object(id=BOT_OWNER_ID)]))
 
         if old_timetable is None:
             timetable_state = fresh["timetable"]
@@ -790,7 +797,12 @@ class UntisDiscordBot(commands.Bot):
             exam_state = merge_window(old_plan.get("exams", []), fresh["exams"], "examDate", window_start, window_end)
         homework_state = (fresh["homework"] if old_plan is None else
                           merge_window(old_plan.get("homework", []), fresh["homework"], "dueDate", fresh["today"], window_end))
+        checked = datetime.now(timezone.utc)
+        saved = dict(fresh)
+        for key in ("today", "end", "plan_end", "exam_end"):
+            saved[key] = fresh[key].isoformat()
         save_json(PLAN_STATE, {
+            "snapshot": saved, "checked_at": checked.isoformat(),
             "homework": homework_state, "exams": exam_state,
             "exam_identity_version": 2,
         })
@@ -804,7 +816,9 @@ class UntisDiscordBot(commands.Bot):
             "homework": len(fresh["homework"]), "exams": len(fresh["exams"]),
         })
         self.snapshot = fresh
-        self.last_checked = datetime.now(timezone.utc)
+        self.last_checked = checked
+        if notify and not initial and timetable_lines:
+            self.scheduler.queue_changes(timetable_lines, checked)
         self.last_error = None
         if initial or lines:
             await log_event("WebUntis check", f"{'Initial snapshot saved' if initial else 'Changes detected'}: {len(lines)} change(s).")
@@ -812,19 +826,31 @@ class UntisDiscordBot(commands.Bot):
 
     async def poll_forever(self):
         await self.wait_until_ready()
-        print("WebUntis polling: every 15 minutes normally; every 5 minutes weekdays 06:00–15:00 Europe/Vienna.")
+        scheduler = self.scheduler
+        previous = None
         while not self.is_closed():
-            now = datetime.now(SCHOOL_TZ)
-            fast_window = now.weekday() < 5 and 6 <= now.hour < 15
+            scheduler.wake.clear()
+            task = scheduler.get(None, "collection")
+            if not task["enabled"]:
+                scheduler.next_poll = previous = None
+                await scheduler.wake.wait()
+                continue
+            if previous:
+                scheduler.next_poll = previous + timedelta(seconds=schedules.interval(task, previous))
+                delay = (scheduler.next_poll - datetime.now(timezone.utc)).total_seconds()
+                if delay > 0:
+                    try:
+                        await asyncio.wait_for(scheduler.wake.wait(), delay)
+                        continue
+                    except asyncio.TimeoutError:
+                        pass
+            scheduler.next_poll = None
             try:
-                result = await self.poll_once()
-                s = result["snapshot"]
-                print(f"WebUntis checked: {len(s['timetable'])} lessons, {len(s['homework'])} homework, {len(s['exams'])} exams; {result['changes']} change(s).")
+                await self.poll_once()
             except Exception as exc:
                 self.last_error = str(exc)
-                print(f"WebUntis check failed: {exc}", file=sys.stderr)
                 await log_event("WebUntis check failed", f"Error: `{type(exc).__name__}`", error=True)
-            await asyncio.sleep(FAST_POLL_SECONDS if fast_window else POLL_SECONDS)
+            previous = datetime.now(timezone.utc)
 
     async def post_announcements(self, channel_id):
         announcements = await asyncio.to_thread(fetch_announcements)
@@ -866,58 +892,18 @@ class UntisDiscordBot(commands.Bot):
     async def reminder_forever(self):
         await self.wait_until_ready()
         while not self.is_closed():
-            now = datetime.now(SCHOOL_TZ)
-            next_run = now.replace(hour=18, minute=0, second=0, microsecond=0)
-            if now >= next_run:
-                next_run += timedelta(days=1)
-            await asyncio.sleep((next_run - now).total_seconds())
-            reminder_day = datetime.now(SCHOOL_TZ).date()
-            try:
-                try:
-                    reminder_state = json.loads(REMINDER_STATE.read_text("utf-8"))
-                except (OSError, json.JSONDecodeError):
-                    reminder_state = {}
-                if reminder_state.get("last_sent_for") == reminder_day.isoformat():
-                    continue
-                result = await self.poll_once(notify=True)
-                snapshot = result["snapshot"]
-                tomorrow = reminder_day + timedelta(days=1)
-                tomorrow_key = untis.normal_date(tomorrow)
-                homework = [item for item in snapshot["homework"]
-                            if str(item.get("dueDate", "")) == tomorrow_key and not item.get("completed")]
-                exams = [item for item in snapshot["exams"]
-                         if str(item.get("examDate") or item.get("date") or "") == tomorrow_key]
-                if homework or exams:
-                    sections = [f"<@{BOT_OWNER_ID}> ⏰ **Due tomorrow · {untis.date_label(tomorrow_key)}**"]
-                    if homework:
-                        sections.append("**Homework**\n" + "\n\n".join(
-                            f"• {homework_description(item, snapshot['entity_names'])}" for item in homework
-                        ))
-                    if exams:
-                        sections.append("**Exams**\n" + "\n".join(
-                            f"• {exam_description(item, snapshot['entity_names'])}" for item in exams
-                        ))
-                    reminder = "\n\n".join(sections)
-                    channel = await self.get_alert_channel()
-                    if channel is None:
-                        raise RuntimeError("No writable text channel found for due-tomorrow reminders.")
-                    for chunk in split_message(reminder):
-                        await channel.send(
-                            chunk,
-                            allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=BOT_OWNER_ID)]),
-                        )
-                    print(f"Posted due-tomorrow reminders and pinged Discord user {BOT_OWNER_ID}.")
-                    await log_event("Reminder sent", f"{len(homework)} homework item(s), {len(exams)} exam(s) due tomorrow.")
-                else:
-                    print(f"No homework or exams due tomorrow ({untis.normal_date(tomorrow)}).")
-                save_json(REMINDER_STATE, {"last_sent_for": reminder_day.isoformat()})
-            except Exception as exc:
-                self.last_error = str(exc)
-                print(f"Due-tomorrow reminder failed: {exc}", file=sys.stderr)
-                await log_event("Reminder failed", f"Error: `{type(exc).__name__}`", error=True)
+            await self.scheduler.tick(datetime.now(SCHOOL_TZ))
+            await asyncio.sleep(10)
 
 
 bot = UntisDiscordBot()
+
+
+@bot.tree.command(name="schedules", description="Manage scheduled WebUntis posts")
+async def schedules_command(interaction: discord.Interaction):
+    view = ScheduleView(bot.scheduler, interaction.guild_id, interaction.user.id)
+    if await view.interaction_check(interaction):
+        await interaction.response.send_message(view.build(), view=view, ephemeral=True)
 
 
 @bot.tree.error
@@ -945,12 +931,10 @@ async def command_error(interaction: discord.Interaction, error: app_commands.Ap
 
 
 async def get_snapshot(interaction):
-    bot.remember_alert_channel(interaction)
     if bot.snapshot is not None:
         return bot.snapshot
     await interaction.response.defer(thinking=True)
-    result = await bot.poll_once(notify=False)
-    return result["snapshot"]
+    return await asyncio.to_thread(fetch_snapshot)
 
 
 @bot.tree.command(name="timetable", description="Show the linked WebUntis account's timetable week")
@@ -1095,7 +1079,6 @@ async def timetable_lookup_command(interaction: discord.Interaction, student: st
 
 @bot.tree.command(name="status", description="Check when the bot last reached WebUntis")
 async def status_command(interaction: discord.Interaction):
-    bot.remember_alert_channel(interaction)
     checked = bot.last_checked.astimezone(SCHOOL_TZ).strftime("%d %b %Y %H:%M %Z") if bot.last_checked else "not yet"
     if bot.snapshot:
         counts = f"{len(bot.snapshot['timetable'])} lessons · {len(bot.snapshot['homework'])} homework · {len(bot.snapshot['exams'])} exams"
@@ -1127,6 +1110,8 @@ async def restart_command(interaction: discord.Interaction):
     app_commands.Choice(name="Full · 1 month back, 5 months ahead", value="full"),
 ])
 async def check_command(interaction: discord.Interaction, length: app_commands.Choice[str] | None = None):
+    if not await require_owner(interaction):
+        return
     bot.remember_alert_channel(interaction)
     await interaction.response.defer(thinking=True, ephemeral=True)
     selected_length = length.value if length else "normal"
@@ -1135,10 +1120,9 @@ async def check_command(interaction: discord.Interaction, length: app_commands.C
     try:
         result = await bot.poll_once(notify=True, length=selected_length)
         if result["initial"]:
-            message = f"Saved the first {range_label} WebUntis snapshot. Changes will be posted in the server channel."
+            message = f"Saved the first {range_label} WebUntis snapshot. Future changes will use configured destinations."
         elif result["changes"]:
-            where = "the server alert channel" if interaction.guild is None else "this channel"
-            message = f"Found {result['changes']} change(s) within {range_label}; posted them in {where}."
+            message = f"Found {result['changes']} change(s) within {range_label}. Using configured server alert channels."
         else:
             message = f"Checked the {range_label} window; nothing has changed."
     except Exception as exc:
