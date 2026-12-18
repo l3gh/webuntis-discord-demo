@@ -574,6 +574,7 @@ class UntisDiscordBot(commands.Bot):
             save_json(CHANNEL_STATE, channel_state)
 
     async def on_ready(self):
+        asyncio.create_task(self.refresh_presence())
         if not self.started:
             self.started = True
             print("Discord bot connected; slash commands and .hw work in the server and in DMs with the bot; change alerts are posted in the server channel.")
@@ -588,7 +589,6 @@ class UntisDiscordBot(commands.Bot):
             self.poll_task = asyncio.create_task(self.poll_forever())
             self.reminder_task = asyncio.create_task(self.reminder_forever())
             self.announcement_task = asyncio.create_task(self.announcements_forever())
-            asyncio.create_task(self.show_restart_presence())
             await log_event("WebUntis bot started", "Connected to Discord and started polling.")
 
     async def on_app_command_completion(self, interaction, command):
@@ -657,11 +657,12 @@ class UntisDiscordBot(commands.Bot):
         for embed in homework_embeds(matches, names, label, start, end):
             await message.channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
 
-    async def show_restart_presence(self):
+    async def refresh_presence(self):
         await asyncio.sleep(5)
         await self.change_presence(activity=discord.Activity(
             type=discord.ActivityType.watching, name="WebUntis"
         ))
+        print("Sent Discord activity: Watching WebUntis.")
 
     def remember_alert_channel(self, interaction):
         channel = interaction.channel
@@ -1096,12 +1097,12 @@ async def restart_command(interaction: discord.Interaction):
         await report_slash_failure(interaction, "Access denied. Bot owner only.")
         return
 
-    await interaction.response.send_message("Restarting the bot now.", ephemeral=True)
-    await bot.change_presence(activity=discord.Game(name="Restarting.."))
-    await asyncio.sleep(1)
+    await interaction.response.send_message(
+        "Restart requested. Use /status in a few seconds to check the bot.", ephemeral=True
+    )
     await log_slash_command(interaction)
     await bot.close()
-    os.execv(sys.executable, [sys.executable, *sys.argv])
+    os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])
 
 
 @bot.tree.command(name="check", description="Check WebUntis now and post any changes in the alert channel")

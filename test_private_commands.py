@@ -20,6 +20,20 @@ class PrivateCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(call.kwargs['ephemeral'])
         self.assertEqual(call.kwargs['embed'].colour.value, 0xFF6033)
 
+    async def test_restart_preserves_flags_and_does_not_leave_a_temporary_activity(self):
+        interaction = self.interaction()
+        with patch.object(bot.bot, "change_presence") as presence, \
+                patch.object(bot.bot, "close") as close, \
+                patch.object(bot.sys, "orig_argv", ["python", "-u", "discord_bot.py"]), \
+                patch.object(bot.os, "execv") as restart:
+            await bot.restart_command.callback(interaction)
+        presence.assert_not_awaited()
+        close.assert_awaited_once()
+        restart.assert_called_once_with(bot.sys.executable, [bot.sys.executable, "-u", "discord_bot.py"])
+        reply = interaction.response.send_message.await_args
+        self.assertTrue(reply.kwargs["ephemeral"])
+        self.assertIn("/status", reply.args[0])
+
     async def test_status_is_private_and_orange(self):
         interaction = self.interaction()
         with patch.object(bot.bot, 'remember_alert_channel'), patch.object(bot.bot, 'snapshot', None), patch.object(bot.bot, 'last_checked', None), patch.object(bot.bot, 'last_error', None):
