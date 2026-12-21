@@ -224,15 +224,16 @@ def parse_homework_options(tokens):
     for token in tokens:
         key, separator, value = token.partition(":")
         key = key.casefold()
-        if not separator or key not in ("class", "time", "range", "past", "future") or not value or key in options:
+        if not separator or key not in ("class", "time", "range", "due", "past", "future") or not value or key in options:
             raise ValueError("Invalid option.")
         options[key] = value
-    if "time" in options and "range" in options:
+    if sum(key in options for key in ("time", "range", "due")) > 1:
         raise ValueError("Use time only once.")
-    weeks = options.get("range", "").casefold()
+    range_value = options.get("due", options.get("range", ""))
+    weeks = range_value.casefold()
     if weeks not in HW_DAY_OFFSETS:
         try:
-            weeks = int(options.get("time", options.get("range", str(HW_COMMAND_DEFAULT_WEEKS))))
+            weeks = int(options.get("time", range_value or str(HW_COMMAND_DEFAULT_WEEKS)))
         except ValueError:
             raise ValueError("Time must be a whole number of weeks.") from None
         if not 1 <= weeks <= HW_COMMAND_MAX_WEEKS:
@@ -633,8 +634,8 @@ class UntisDiscordBot(commands.Bot):
                 "Defaults:\n"
                 f"`.hw class:all time:{HW_COMMAND_DEFAULT_WEEKS} past:false future:true`\n\n"
                 "`class:` Filter by subject; `all` includes every subject.\n"
-                f"`time:` Window in weeks (1–{HW_COMMAND_MAX_WEEKS}); `range:` also works.\n"
-                "`range:yest`, `range:tdy`, `range:tmrw` Show homework due yesterday, today, or tomorrow.\n"
+                f"`time:` Window in weeks (1–{HW_COMMAND_MAX_WEEKS}); `range:` or `due:` also work.\n"
+                "`due:yest`, `due:tdy`, `due:tmrw` (or `range:...`) Show homework due yesterday, today, or tomorrow.\n"
                 "`past:` Include past dates; `future:` include future dates. "
                 "Week ranges include today. At least one flag must be true."
             ), color=FAVICON_COLOR)

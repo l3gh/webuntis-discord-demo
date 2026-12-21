@@ -24,6 +24,8 @@ class HomeworkHelpTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(kwargs["embed"].title)
         self.assertEqual(kwargs["embed"].colour.value, 0xFF6033)
         self.assertTrue(kwargs["embed"].description.startswith("Defaults:\n`.hw class:all time:4 past:false future:true`\n\n"))
+        self.assertIn("`due:yest`, `due:tdy`, `due:tmrw`", kwargs["embed"].description)
+        self.assertIn("`range:`", kwargs["embed"].description)
 
 
 class HomeworkCommandTests(unittest.TestCase):
@@ -59,6 +61,7 @@ class HomeworkCommandTests(unittest.TestCase):
         self.assertEqual(bot.parse_homework_options(["class:maths", "time:2", "past:false"]), ("maths", 2, False, True))
         self.assertEqual(bot.parse_homework_options(["past:true"]), ("all", 4, True, True))
         self.assertEqual(bot.parse_homework_options(["past:true", "future:false", "range:3"]), ("all", 3, True, False))
+        self.assertEqual(bot.parse_homework_options(["past:true", "future:false", "due:3"]), ("all", 3, True, False))
 
     def test_single_day_ranges(self):
         with patch.object(bot, "datetime") as clock:
@@ -66,17 +69,18 @@ class HomeworkCommandTests(unittest.TestCase):
             days = (date(2026, 10, 31), date(2026, 11, 1), date(2026, 11, 2))
             items = [{"dueDate": bot.untis.normal_date(day)} for day in days]
             with patch.object(bot, "webuntis_connection", return_value=("school", "endpoint", object(), {})), patch.object(bot.untis, "fetch_plan_markers", return_value=(items, [])) as fetch, patch.object(bot.untis, "load_entity_names", return_value={}):
-                for alias, day, item in zip(("yest", "tdy", "tmrw"), days, items):
-                    with self.subTest(alias=alias):
-                        subject, weeks, past, future = bot.parse_homework_options([f"range:{alias}"])
-                        self.assertEqual((subject, weeks, past, future), ("all", alias, False, True))
-                        _, start, end, result, _ = bot.fetch_homework_range(weeks, past, future)
-                        self.assertEqual((start, end), (day, day))
-                        self.assertEqual(fetch.call_args.args[1:3], (day, day))
-                        self.assertEqual(result, [item])
+                for prefix in ("range", "due"):
+                    for alias, day, item in zip(("yest", "tdy", "tmrw"), days, items):
+                        with self.subTest(prefix=prefix, alias=alias):
+                            subject, weeks, past, future = bot.parse_homework_options([f"{prefix}:{alias}"])
+                            self.assertEqual((subject, weeks, past, future), ("all", alias, False, True))
+                            _, start, end, result, _ = bot.fetch_homework_range(weeks, past, future)
+                            self.assertEqual((start, end), (day, day))
+                            self.assertEqual(fetch.call_args.args[1:3], (day, day))
+                            self.assertEqual(result, [item])
 
     def test_invalid_options(self):
-        for tokens in (["time:0"], ["time:53"], ["time:no"], ["past:no"], ["past:false", "future:false"], ["future:false"], ["class:"], ["time:1", "range:1"], ["unknown:1"]):
+        for tokens in (["time:0"], ["time:53"], ["time:no"], ["due:0"], ["due:53"], ["due:no"], ["past:no"], ["past:false", "future:false"], ["future:false"], ["class:"], ["time:1", "range:1"], ["time:1", "due:1"], ["range:1", "due:1"], ["due:1", "due:2"], ["unknown:1"]):
             with self.subTest(tokens=tokens), self.assertRaises(ValueError):
                 bot.parse_homework_options(tokens)
 

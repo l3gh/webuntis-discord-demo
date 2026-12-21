@@ -105,9 +105,9 @@ Shows maths homework due from today through the next two weeks. `class:` filters
 .hw class:maths time:2 past:true future:false
 ```
 
-Shows maths homework with due dates in the past two weeks through today. `past:true` includes past dates; `future:false` excludes future dates. At least one direction must be enabled. The older `range:` option is also accepted, in weeks.
+Shows maths homework with due dates in the past two weeks through today. `past:true` includes past dates; `future:false` excludes future dates. At least one direction must be enabled. `range:` and `due:` are also accepted as aliases for weeks.
 
-Use `.hw range:yest`, `.hw range:tdy`, or `.hw range:tmrw` for homework due on a single day in the school timezone. Subject filters still apply. These ranges override the date direction flags, though at least one flag must remain true.
+Use `.hw due:yest`, `.hw due:tdy`, or `.hw due:tmrw` (or `range:` instead of `due:`) for homework due on a single day in the school timezone. Subject filters still apply. These ranges override the date direction flags, though at least one flag must remain true.
 
 ## Webhook watcher
 
