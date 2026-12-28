@@ -9,7 +9,9 @@ import json
 import os
 import re
 import shlex
+import signal
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -39,6 +41,8 @@ TIMETABLE_LOOKAHEAD_DAYS = 35
 NORMAL_CHECK_DAYS = 21
 POLL_RETRY_SECONDS = 30
 POLL_FAILURES_BEFORE_ALERT = 3
+# WebUntis ends a session after about five idle minutes. This allows one missed ping.
+SESSION_KEEPALIVE_SECONDS = 120
 # Missing or bad credentials, and a blocked user. Retrying could lock the account.
 LOGIN_REJECTED_CODES = {"-8502", "-8504", "-8998"}
 HW_COMMAND_DEFAULT_WEEKS = 4
@@ -47,6 +51,8 @@ HW_DAY_OFFSETS = {"yest": -1, "tdy": 0, "tmrw": 1}
 BOT_OWNER_ID = 976444034266583041
 SCHOOL_TZ = ZoneInfo("Europe/Vienna")
 FAVICON_COLOR = 0xFF6033
+_session = None
+_session_lock = threading.Lock()
 
 
 async def log_event(title, description, *, error=False):
@@ -200,7 +206,7 @@ def webuntis_opener(config):
     return prefix, base_url, query, opener
 
 
-def webuntis_connection():
+def webuntis_login():
     config = untis.load_config() or {}
     username = config.get("WEBUNTIS_USERNAME", "").strip()
     password = config.get("WEBUNTIS_PASSWORD", "")
@@ -214,6 +220,43 @@ def webuntis_connection():
     if not isinstance(auth, dict) or not auth.get("personId"):
         raise RuntimeError("WebUntis login did not return a person ID.")
     return prefix, endpoint, opener, auth
+
+
+def webuntis_connection():
+    """Return the shared login, signing in only when WebUntis no longer accepts it."""
+    global _session
+    with _session_lock:
+        session, _session = _session, None
+        if session:
+            try:
+                # The homework, exam and absence pages answer HTTP 200 after a
+                # session ends, so ask the API before using it. Any failure drops
+                # the session, so a broken one can't fail every later check.
+                untis.rpc(session[2], session[1], "getLatestImportTime", {})
+            except untis.WebUntisApiError:
+                session = None
+        _session = session or webuntis_login()
+        return _session
+
+
+def keep_session_alive():
+    session = _session
+    if session:
+        try:
+            untis.rpc(session[2], session[1], "getLatestImportTime", {})
+        except Exception:
+            pass  # webuntis_connection checks the session again before using it.
+
+
+def webuntis_logout():
+    global _session
+    with _session_lock:
+        session, _session = _session, None
+    if session:
+        try:
+            untis.rpc(session[2], session[1], "logout", {})
+        except Exception as error:
+            print_check_error("WebUntis logout failed", error)
 
 
 def fetch_snapshot(full=False):
@@ -646,6 +689,7 @@ class UntisDiscordBot(commands.Bot):
                     self.scheduler.persist()
             self.poll_task = asyncio.create_task(self.poll_forever())
             self.reminder_task = asyncio.create_task(self.reminder_forever())
+            self.session_task = asyncio.create_task(self.keep_session_forever())
             self.announcement_task = asyncio.create_task(self.announcements_forever())
             await log_event("WebUntis bot started", "Connected to Discord and started polling.")
 
@@ -966,6 +1010,11 @@ class UntisDiscordBot(commands.Bot):
                 print(f"School announcement check failed: {type(error).__name__}", file=sys.stderr)
             await asyncio.sleep(FAST_POLL_SECONDS)
 
+    async def keep_session_forever(self):
+        while not self.is_closed():
+            await asyncio.sleep(SESSION_KEEPALIVE_SECONDS)
+            await asyncio.to_thread(keep_session_alive)
+
     async def reminder_forever(self):
         await self.wait_until_ready()
         while not self.is_closed():
@@ -1220,11 +1269,15 @@ def main():
     if not token:
         print("Add DISCORD_BOT_TOKEN to the private .env file before starting the bot.", file=sys.stderr)
         return 2
+    # systemd stops the service with SIGTERM. Treat it like Ctrl+C so cleanup runs.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         bot.run(token, log_handler=None)
     except discord.LoginFailure:
         print("Discord rejected the bot token. Replace it in .env and restart the service.", file=sys.stderr)
         return 1
+    finally:
+        webuntis_logout()
     return 0
 
 
