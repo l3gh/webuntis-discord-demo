@@ -228,8 +228,9 @@ def fetch_snapshot(full=False):
         opener, endpoint, auth["personId"], auth.get("personType", 5), query_start, end,
     )
     homework, exams = untis.fetch_plan_markers(prefix, query_start, exam_end, opener)
-    homework = [item for item in homework
-                if str(item.get("dueDate", "")) <= untis.normal_date(plan_end)]
+    if homework is not None:
+        homework = [item for item in homework
+                    if str(item.get("dueDate", "")) <= untis.normal_date(plan_end)]
     return {
         "today": today,
         "end": end,
@@ -268,6 +269,8 @@ def fetch_homework_range(weeks, past=True, future=True):
         start = today - timedelta(weeks=weeks) if past else today
         end = today + timedelta(weeks=weeks) if future else today
     homework, _ = untis.fetch_plan_markers(prefix, start, end, opener)
+    if homework is None:
+        raise RuntimeError("WebUntis did not return homework. Try again later.")
     names = untis.load_entity_names(opener, endpoint)
     homework = [item for item in homework if item_in_window(item, "dueDate", start, end)]
     return today, start, end, homework, names
@@ -749,6 +752,12 @@ class UntisDiscordBot(commands.Bot):
         fresh = await fetch_snapshot_with_retry(full, retry=retry)
         old_timetable = json.loads(untis.STATE.read_text("utf-8")) if untis.STATE.exists() else None
         old_plan = json.loads(PLAN_STATE.read_text("utf-8")) if PLAN_STATE.exists() else None
+        # A failed homework or exam request (None) keeps the last known data. The
+        # saved baseline stays None until that kind has loaded once.
+        failed = {kind for kind in ("homework", "exams") if fresh[kind] is None}
+        for kind in failed:
+            known = old_plan or {}
+            fresh[kind] = known.get("snapshot", known).get(kind) or []
         old_status = json.loads(untis.STATUS.read_text("utf-8")) if untis.STATUS.exists() else {}
         old_timetable_end = fresh["today"] + timedelta(days=int(old_status.get("timetable_days", old_status.get("days", LOOKAHEAD_DAYS))))
         old_plan_end = fresh["today"] + timedelta(days=int(old_status.get("plan_days", LOOKAHEAD_DAYS)))
@@ -795,7 +804,7 @@ class UntisDiscordBot(commands.Bot):
         else:
             # Let past homework age out silently. Otherwise its normal
             # disappearance after the due date looks like a removal.
-            homework_before = [item for item in old_plan.get("homework", [])
+            homework_before = [item for item in old_plan.get("homework") or []
                                if item_in_window(item, "dueDate", fresh["today"], window_end)]
             homework_for_compare = [item for item in fresh["homework"]
                                     if item_in_window(item, "dueDate", fresh["today"], window_end)]
@@ -804,9 +813,12 @@ class UntisDiscordBot(commands.Bot):
                 homework_for_compare = [item for item in homework_for_compare
                                         if (str(item.get("dueDate", "")) <= untis.normal_date(old_plan_end)
                                             or next(iter(stable_items([item])), "") in known_homework)]
-            lines.extend(change_lines(homework_before, homework_for_compare, "Homework",
-                                     lambda item: homework_description(item, fresh["entity_names"])))
-            if old_plan.get("exam_identity_version", 0) >= 2:
+            if "homework" not in failed and old_plan.get("homework") is not None:
+                lines.extend(change_lines(homework_before, homework_for_compare, "Homework",
+                                         lambda item: homework_description(item, fresh["entity_names"])))
+            if "exams" in failed or old_plan.get("exams") is None:
+                pass
+            elif old_plan.get("exam_identity_version", 0) >= 2:
                 exams_before = [item for item in old_plan.get("exams", [])
                                 if item_in_window(item, "examDate" if item.get("examDate") else "date", window_start, window_end)]
                 exams_for_compare = [item for item in fresh["exams"]
@@ -846,13 +858,14 @@ class UntisDiscordBot(commands.Bot):
         else:
             timetable_state = merge_window(old_timetable, fresh["timetable"], "date", window_start, window_end)
         save_json(untis.STATE, sorted(timetable_state, key=untis.schedule_sort_key))
-        if old_plan is None:
-            homework_state = fresh["homework"]
-            exam_state = fresh["exams"]
-        else:
-            exam_state = merge_window(old_plan.get("exams", []), fresh["exams"], "examDate", window_start, window_end)
-        homework_state = (fresh["homework"] if old_plan is None else
-                          merge_window(old_plan.get("homework", []), fresh["homework"], "dueDate", fresh["today"], window_end))
+        plan = old_plan or {}
+        homework_state, exam_state = plan.get("homework"), plan.get("exams")
+        if "homework" not in failed:
+            homework_state = (fresh["homework"] if homework_state is None else
+                              merge_window(homework_state, fresh["homework"], "dueDate", fresh["today"], window_end))
+        if "exams" not in failed:
+            exam_state = (fresh["exams"] if exam_state is None else
+                          merge_window(exam_state, fresh["exams"], "examDate", window_start, window_end))
         checked = datetime.now(timezone.utc)
         saved = dict(fresh)
         for key in ("today", "end", "plan_end", "exam_end"):
@@ -860,15 +873,16 @@ class UntisDiscordBot(commands.Bot):
         save_json(PLAN_STATE, {
             "snapshot": saved, "checked_at": checked.isoformat(),
             "homework": homework_state, "exams": exam_state,
-            "exam_identity_version": 2,
+            "exam_identity_version": plan.get("exam_identity_version", 0) if "exams" in failed else 2,
         })
         save_json(untis.STATUS, {
             "checked_at": datetime.now(timezone.utc).isoformat(),
             "entries": len(timetable_state), "days": max(checked_days, int(old_status.get("days", 0))),
             "timetable_days": max(checked_days, int(old_status.get("timetable_days", old_status.get("days", TIMETABLE_LOOKAHEAD_DAYS)))),
-            "plan_days": max(checked_days, int(old_status.get("plan_days", LOOKAHEAD_DAYS))),
+            # Only a successful load widens the range the baseline covers.
+            "plan_days": max(0 if "homework" in failed else checked_days, int(old_status.get("plan_days", LOOKAHEAD_DAYS))),
             "timetable_start": min(str(old_status.get("timetable_start") or untis.normal_date(window_start)), untis.normal_date(window_start)),
-            "exam_start": min(str(old_status.get("exam_start") or untis.normal_date(window_start)), untis.normal_date(window_start)),
+            "exam_start": old_status.get("exam_start") if "exams" in failed else min(str(old_status.get("exam_start") or untis.normal_date(window_start)), untis.normal_date(window_start)),
             "homework": len(fresh["homework"]), "exams": len(fresh["exams"]),
         })
         self.snapshot = fresh
@@ -993,11 +1007,14 @@ async def command_error(interaction: discord.Interaction, error: app_commands.Ap
         await log_slash_command(interaction, error=command_error_detail(error))
 
 
-async def get_snapshot(interaction):
+async def get_snapshot(interaction, required=None):
     if bot.snapshot is not None:
         return bot.snapshot
     await interaction.response.defer(thinking=True)
-    return await asyncio.to_thread(fetch_snapshot)
+    snapshot = await asyncio.to_thread(fetch_snapshot)
+    if required and snapshot[required] is None:
+        raise RuntimeError(f"WebUntis did not return {required}. Try again later.")
+    return {**snapshot, "homework": snapshot["homework"] or [], "exams": snapshot["exams"] or []}
 
 
 @bot.tree.command(name="timetable", description="Show the linked WebUntis account's timetable week")
@@ -1037,7 +1054,7 @@ async def timetable_command(
     app_commands.Choice(name="Dark", value="dark"),
 ])
 async def homework_command(interaction: discord.Interaction, mode: app_commands.Choice[str] | None = None):
-    snapshot = await get_snapshot(interaction)
+    snapshot = await get_snapshot(interaction, "homework")
     image = await asyncio.to_thread(
         untis.homework_png, snapshot["homework"], snapshot["entity_names"],
         snapshot["today"], snapshot["plan_end"], mode.value if mode else "light",
@@ -1051,7 +1068,7 @@ async def homework_command(interaction: discord.Interaction, mode: app_commands.
 
 @bot.tree.command(name="exams", description="List upcoming exams from the linked WebUntis account")
 async def exams_command(interaction: discord.Interaction):
-    snapshot = await get_snapshot(interaction)
+    snapshot = await get_snapshot(interaction, "exams")
     week_start = snapshot["today"] - timedelta(days=snapshot["today"].weekday())
     items = [item for item in snapshot["exams"]
              if untis.normal_date(week_start) <= str(item.get("examDate") or item.get("date") or "")
