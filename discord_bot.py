@@ -3,12 +3,14 @@
 import asyncio
 import calendar
 import hashlib
+import http.client
 import http.cookiejar
 import json
 import os
 import re
 import shlex
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -35,6 +37,10 @@ ANNOUNCEMENT_CHANNEL_SETTING = "WEBUNTIS_ANNOUNCEMENT_CHANNEL_ID"
 LOOKAHEAD_DAYS = 21
 TIMETABLE_LOOKAHEAD_DAYS = 35
 NORMAL_CHECK_DAYS = 21
+POLL_RETRY_SECONDS = 30
+POLL_FAILURES_BEFORE_ALERT = 3
+# Missing or bad credentials, and a blocked user. Retrying could lock the account.
+LOGIN_REJECTED_CODES = {"-8502", "-8504", "-8998"}
 HW_COMMAND_DEFAULT_WEEKS = 4
 HW_COMMAND_MAX_WEEKS = 52
 HW_DAY_OFFSETS = {"yest": -1, "tdy": 0, "tmrw": 1}
@@ -125,7 +131,8 @@ def command_error_detail(error):
     if isinstance(error, school_info.SchoolInfoUnavailable):
         return str(error)
     if isinstance(error, untis.WebUntisApiError) and re.fullmatch(r"-?\d+", error.code):
-        return f"WebUntis API error {error.code}"
+        source = f" from {error.method}" if error.method else ""
+        return f"WebUntis API error {error.code}{source}"
     if isinstance(error, (discord.HTTPException, urllib.error.HTTPError)):
         return f"{type(error).__name__} (HTTP {error.status})"
     return type(error).__name__
@@ -149,6 +156,32 @@ def save_json(path, value):
     temp_path.replace(path)
 
 
+def _is_transient_network_error(exc):
+    if isinstance(exc, urllib.error.HTTPError):
+        return False
+    if isinstance(exc, (ConnectionResetError, http.client.RemoteDisconnected, TimeoutError)):
+        return True
+    if isinstance(exc, urllib.error.URLError):
+        return isinstance(exc.reason, (ConnectionResetError, TimeoutError, OSError))
+    return False
+
+
+def _with_retries(opener, attempts=8, delay=0.15):
+    raw_open = opener.open
+
+    def open_with_retry(*args, **kwargs):
+        for attempt in range(attempts):
+            try:
+                return raw_open(*args, **kwargs)
+            except Exception as exc:
+                if attempt + 1 >= attempts or not _is_transient_network_error(exc):
+                    raise
+                time.sleep(delay * (attempt + 1))
+
+    opener.open = open_with_retry
+    return opener
+
+
 def webuntis_opener(config):
     prefix = config.get("WEBUNTIS_SUBDOMAIN", "").strip()
     school = config.get("WEBUNTIS_SCHOOL", "").strip()
@@ -157,7 +190,9 @@ def webuntis_opener(config):
 
     base_url = f"https://{prefix}.webuntis.com/WebUntis/"
     query = urllib.parse.urlencode({"school": school})
-    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    opener = _with_retries(
+        urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    )
     with opener.open(f"{base_url}?{query}", timeout=25):
         pass
     return prefix, base_url, query, opener
@@ -203,6 +238,23 @@ def fetch_snapshot(full=False):
         "exams": exams,
         "entity_names": untis.load_entity_names(opener, endpoint),
     }
+
+
+def print_check_error(prefix, error):
+    """Write the full error to the local journal on one line."""
+    message = " ".join(str(error).split())[:500]
+    print(f"{prefix}: {command_error_detail(error)} ({message})", file=sys.stderr)
+
+
+async def fetch_snapshot_with_retry(full, *, retry):
+    try:
+        return await asyncio.to_thread(fetch_snapshot, full)
+    except Exception as error:
+        if not retry or getattr(error, "code", None) in LOGIN_REJECTED_CODES:
+            raise
+        print_check_error(f"WebUntis fetch failed, retrying in {POLL_RETRY_SECONDS}s", error)
+    await asyncio.sleep(POLL_RETRY_SECONDS)
+    return await asyncio.to_thread(fetch_snapshot, full)
 
 
 def fetch_homework_range(weeks, past=True, future=True):
@@ -686,13 +738,13 @@ class UntisDiscordBot(commands.Bot):
                 return channel
         return None
 
-    async def poll_once(self, notify=True, length="normal"):
+    async def poll_once(self, notify=True, length="normal", retry=False):
         async with self.poll_lock:
-            return await self._collect(notify, length)
+            return await self._collect(notify, length, retry)
 
-    async def _collect(self, notify, length):
+    async def _collect(self, notify, length, retry):
         full = length == "full"
-        fresh = await asyncio.to_thread(fetch_snapshot, full)
+        fresh = await fetch_snapshot_with_retry(full, retry=retry)
         old_timetable = json.loads(untis.STATE.read_text("utf-8")) if untis.STATE.exists() else None
         old_plan = json.loads(PLAN_STATE.read_text("utf-8")) if PLAN_STATE.exists() else None
         old_status = json.loads(untis.STATUS.read_text("utf-8")) if untis.STATUS.exists() else {}
@@ -830,6 +882,7 @@ class UntisDiscordBot(commands.Bot):
         await self.wait_until_ready()
         scheduler = self.scheduler
         previous = None
+        failures = 0
         while not self.is_closed():
             scheduler.wake.clear()
             task = scheduler.get(None, "collection")
@@ -848,10 +901,16 @@ class UntisDiscordBot(commands.Bot):
                         pass
             scheduler.next_poll = None
             try:
-                await self.poll_once()
+                await self.poll_once(retry=True)
+                failures = 0
             except Exception as exc:
+                failures += 1
                 self.last_error = str(exc)
-                await log_event("WebUntis check failed", f"Error: `{type(exc).__name__}`", error=True)
+                print_check_error("WebUntis check failed", exc)
+                if failures >= POLL_FAILURES_BEFORE_ALERT:
+                    await log_event("WebUntis check failed",
+                                    f"{failures} scheduled checks in a row failed.\n"
+                                    f"Error: `{command_error_detail(exc)}`", error=True)
             previous = datetime.now(timezone.utc)
 
     async def post_announcements(self, channel_id):
