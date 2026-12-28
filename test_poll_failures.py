@@ -28,6 +28,11 @@ class RpcErrorTests(unittest.TestCase):
         self.assertNotIn("hunter2", str(caught.exception))
         self.assertEqual(app.command_error_detail(caught.exception), "WebUntis API error -8504 from authenticate")
 
+    def test_unreachable_error_names_the_failing_request(self):
+        opener = SimpleNamespace(open=Mock(side_effect=TimeoutError("timed out")))
+        with self.assertRaisesRegex(RuntimeError, r"Could not reach WebUntis \(getTimetable\): timed out"):
+            untis.rpc(opener, "https://example.invalid", "getTimetable", {})
+
 
 class FetchRetryTests(unittest.IsolatedAsyncioTestCase):
     async def fetch(self, *results, retry=True):
@@ -84,10 +89,10 @@ class PollAlertTests(unittest.IsolatedAsyncioTestCase):
 
 
 class NetworkRetryTests(unittest.TestCase):
-    def open(self, *results, **kwargs):
+    def open(self, *results):
         self.raw = Mock(side_effect=results)
         with patch.object(app.time, "sleep"):
-            return app._with_retries(SimpleNamespace(open=self.raw), **kwargs).open("url", timeout=25)
+            return app._with_retries(SimpleNamespace(open=self.raw)).open("url", timeout=25)
 
     def test_dropped_connections_are_retried(self):
         reset = urllib.error.URLError(ConnectionResetError())
@@ -95,10 +100,11 @@ class NetworkRetryTests(unittest.TestCase):
         self.assertEqual(self.raw.call_count, 3)
         self.raw.assert_called_with("url", timeout=25)
 
-    def test_gives_up_after_the_last_attempt(self):
-        with self.assertRaises(TimeoutError):
-            self.open(*[TimeoutError()] * 3, attempts=2)
-        self.assertEqual(self.raw.call_count, 2)
+    def test_timeouts_are_retried_only_once(self):
+        for error in (TimeoutError(), urllib.error.URLError(TimeoutError())):
+            with self.subTest(error=error), self.assertRaises(type(error)):
+                self.open(*[error] * 8)
+            self.assertEqual(self.raw.call_count, 2)
 
     def test_http_errors_are_not_retried(self):
         error = urllib.error.HTTPError("url", 503, "down", {}, None)

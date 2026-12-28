@@ -102,9 +102,9 @@ def rpc(opener, url, method, params):
         # API gateway message), while never including request data or credentials.
         detail = exc.read(500).decode("utf-8", errors="replace").strip()
         suffix = f": {detail}" if detail else ""
-        raise RuntimeError(f"WebUntis returned HTTP {exc.code}{suffix}") from None
+        raise RuntimeError(f"WebUntis returned HTTP {exc.code} ({method}){suffix}") from None
     except (urllib.error.URLError, TimeoutError) as exc:
-        raise RuntimeError(f"Could not reach WebUntis: {exc}") from None
+        raise RuntimeError(f"Could not reach WebUntis ({method}): {exc}") from None
     if "error" in result:
         err = result["error"]
         raise WebUntisApiError(err.get("code", ""), err.get("message", "unknown error"), method)

@@ -174,7 +174,9 @@ def _with_retries(opener, attempts=8, delay=0.15):
             try:
                 return raw_open(*args, **kwargs)
             except Exception as exc:
-                if attempt + 1 >= attempts or not _is_transient_network_error(exc):
+                # Timeouts already took up to 25 seconds, so retry those only once.
+                timed_out = isinstance(getattr(exc, "reason", exc), TimeoutError)
+                if attempt + 1 >= (2 if timed_out else attempts) or not _is_transient_network_error(exc):
                     raise
                 time.sleep(delay * (attempt + 1))
 
