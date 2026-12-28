@@ -881,7 +881,9 @@ def fetch_plan_markers(prefix, today, end, opener):
             with opener.open(req, timeout=20) as response:
                 payload = json.loads(response.read().decode("utf-8"))
             data = payload["data"]
-            results[name] = data.get(key, [])
+            if not isinstance(data[key], list):
+                raise ValueError(f"WebUntis returned no {key} list")
+            results[name] = data[key]
             if name == "homework":
                 results["homework_data"] = data
             print(f"Loaded {len(results[name])} {name} marker(s) from WebUntis.")

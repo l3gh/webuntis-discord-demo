@@ -125,7 +125,7 @@ class PlanMarkerTests(unittest.TestCase):
     def test_failed_request_differs_from_an_empty_list(self):
         homework, exams = b'{"data": {"homeworks": []}}', b'{"data": {"exams": []}}'
         self.assertEqual(self.fetch(homework, exams), ([], []))
-        for failure in (TimeoutError(), http.client.IncompleteRead(b""), b"<html>", b'{"error": "down"}'):
+        for failure in (TimeoutError(), http.client.IncompleteRead(b""), b"<html>", b'{"error": "down"}', b'{"data": {}}'):
             with self.subTest(failure=failure):
                 self.assertEqual(self.fetch(failure, exams), (None, []))
                 self.assertEqual(self.fetch(homework, failure), ([], None))

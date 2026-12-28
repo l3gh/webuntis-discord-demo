@@ -873,7 +873,7 @@ class UntisDiscordBot(commands.Bot):
         save_json(PLAN_STATE, {
             "snapshot": saved, "checked_at": checked.isoformat(),
             "homework": homework_state, "exams": exam_state,
-            "exam_identity_version": plan.get("exam_identity_version", 0) if exam_state and "exams" in failed else 2,
+            "exam_identity_version": plan.get("exam_identity_version", 0) if "exams" in failed else 2,
         })
         save_json(untis.STATUS, {
             "checked_at": datetime.now(timezone.utc).isoformat(),
