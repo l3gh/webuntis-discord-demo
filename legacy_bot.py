@@ -85,9 +85,10 @@ def setup_config():
 
 
 class WebUntisApiError(RuntimeError):
-    def __init__(self, code, message):
+    def __init__(self, code, message, method=""):
         super().__init__(f"WebUntis API error {code}: {message}")
         self.code = str(code)
+        self.method = method
 
 
 def rpc(opener, url, method, params):
@@ -106,7 +107,7 @@ def rpc(opener, url, method, params):
         raise RuntimeError(f"Could not reach WebUntis: {exc}") from None
     if "error" in result:
         err = result["error"]
-        raise WebUntisApiError(err.get("code", ""), err.get("message", "unknown error"))
+        raise WebUntisApiError(err.get("code", ""), err.get("message", "unknown error"), method)
     return result.get("result")
 
 
