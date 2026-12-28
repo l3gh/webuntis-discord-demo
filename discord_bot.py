@@ -36,6 +36,7 @@ CHANNEL_STATE = ROOT / "discord_channel.json"
 REMINDER_STATE = ROOT / "reminder_state.json"
 ANNOUNCEMENT_STATE = ROOT / "announcement_state.json"
 ANNOUNCEMENT_CHANNEL_SETTING = "WEBUNTIS_ANNOUNCEMENT_CHANNEL_ID"
+ANNOUNCEMENT_POLL_SECONDS = 300
 LOOKAHEAD_DAYS = 21
 TIMETABLE_LOOKAHEAD_DAYS = 35
 NORMAL_CHECK_DAYS = 21
@@ -1008,7 +1009,7 @@ class UntisDiscordBot(commands.Bot):
                     await self.post_announcements(int(channel_id))
             except Exception as error:
                 print(f"School announcement check failed: {type(error).__name__}", file=sys.stderr)
-            await asyncio.sleep(FAST_POLL_SECONDS)
+            await asyncio.sleep(ANNOUNCEMENT_POLL_SECONDS)
 
     async def keep_session_forever(self):
         while not self.is_closed():
