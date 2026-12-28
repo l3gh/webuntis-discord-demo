@@ -868,7 +868,10 @@ def homework_png(homework_items, entity_names, range_start, range_end, mode="lig
 
 
 def fetch_plan_markers(prefix, today, end, opener):
-    """Read homework/exam metadata from the logged-in WebUntis web session."""
+    """Read homework/exam metadata from the logged-in WebUntis web session.
+
+    A kind whose request failed is None, so callers can tell it from an empty list.
+    """
     query = urllib.parse.urlencode({"startDate": normal_date(today), "endDate": normal_date(end)})
     base = f"https://{prefix}.webuntis.com/WebUntis/api/"
     results = {}
@@ -877,30 +880,30 @@ def fetch_plan_markers(prefix, today, end, opener):
             req = urllib.request.Request(base + path + "?" + query, headers={"Accept": "application/json"})
             with opener.open(req, timeout=20) as response:
                 payload = json.loads(response.read().decode("utf-8"))
-            data = payload.get("data", {})
+            data = payload["data"]
             results[name] = data.get(key, [])
             if name == "homework":
                 results["homework_data"] = data
             print(f"Loaded {len(results[name])} {name} marker(s) from WebUntis.")
         except Exception as exc:
-            results[name] = []
+            results[name] = None
             code = getattr(exc, "code", None)
             print(f"WebUntis {name} markers unavailable" + (f" (HTTP {code})" if code else "."))
-    homework_items = results.get("homework", [])
+    homework_items = results["homework"]
     homework_data = results.get("homework_data", {})
     lesson_by_id = {str(item.get("id")): item for item in homework_data.get("lessons", [])
                     if isinstance(item, dict) and item.get("id") is not None}
     teacher_by_homework = {str(item.get("homeworkId")): item.get("teacherId")
                            for item in homework_data.get("records", [])
                            if isinstance(item, dict) and item.get("homeworkId") is not None}
-    for item in homework_items:
+    for item in homework_items or []:
         lesson = lesson_by_id.get(str(item.get("lessonId")), {})
         if lesson.get("subject"):
             item["_lesson_subject"] = str(lesson["subject"])
         teacher_id = teacher_by_homework.get(str(item.get("id")))
         if teacher_id is not None:
             item["_teacher_id"] = teacher_id
-    return homework_items, results.get("exams", [])
+    return homework_items, results["exams"]
 
 
 def demo(hook=""):
@@ -1030,7 +1033,7 @@ def main():
                 monday += timedelta(days=7)
             count = 0
             for monday in mondays:
-                image = timetable_png(entries, monday, entity_names, today, end, homework_items, exam_items)
+                image = timetable_png(entries, monday, entity_names, today, end, homework_items or [], exam_items or [])
                 if image:
                     filename = f"timetable-{monday.isoformat()}.png"
                     send_discord_image(image, filename, hook, f"Your WebUntis timetable · week of {monday.strftime('%d %b %Y')}")
@@ -1049,6 +1052,8 @@ def main():
             today = school_today()
             end = today + timedelta(days=args.days)
             homework_items, _ = fetch_plan_markers(prefix, today, end, opener)
+            if homework_items is None:
+                raise RuntimeError("WebUntis did not return homework.")
             image = homework_png(homework_items, entity_names, today, end)
             filename = f"homework-{today.isoformat()}.png"
             send_discord_image(image, filename, hook,

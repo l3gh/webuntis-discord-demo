@@ -3,7 +3,8 @@ import io
 import json
 import unittest
 import urllib.error
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import date
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -112,6 +113,40 @@ class NetworkRetryTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError):
             self.open(error, "ok")
         self.assertEqual(self.raw.call_count, 1)
+
+
+class PlanMarkerTests(unittest.TestCase):
+    def fetch(self, homework, exams):
+        opener = SimpleNamespace(open=Mock(side_effect=[
+            item if isinstance(item, Exception) else io.BytesIO(item) for item in (homework, exams)]))
+        with redirect_stdout(io.StringIO()):
+            return untis.fetch_plan_markers("school", date(2026, 11, 16), date(2026, 11, 20), opener)
+
+    def test_failed_request_differs_from_an_empty_list(self):
+        homework, exams = b'{"data": {"homeworks": []}}', b'{"data": {"exams": []}}'
+        self.assertEqual(self.fetch(homework, exams), ([], []))
+        for failure in (TimeoutError(), http.client.IncompleteRead(b""), b"<html>", b'{"error": "down"}'):
+            with self.subTest(failure=failure):
+                self.assertEqual(self.fetch(failure, exams), (None, []))
+                self.assertEqual(self.fetch(homework, failure), ([], None))
+
+    def test_homework_command_reports_a_failed_request(self):
+        with patch.object(app, "webuntis_connection", return_value=("school", "endpoint", object(), {})), \
+             patch.object(untis, "load_entity_names", return_value={}), \
+             patch.object(untis, "fetch_plan_markers", return_value=(None, [])), \
+             self.assertRaisesRegex(RuntimeError, "did not return homework"):
+            app.fetch_homework_range(4)
+
+
+class SnapshotFallbackTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_the_command_needing_failed_data_fails(self):
+        interaction = SimpleNamespace(response=SimpleNamespace(defer=AsyncMock()))
+        with patch.object(app.bot, "snapshot", None), \
+             patch.object(app, "fetch_snapshot", return_value={"homework": None, "exams": [1]}):
+            self.assertEqual(await app.get_snapshot(interaction), {"homework": [], "exams": [1]})
+            await app.get_snapshot(interaction, "exams")
+            with self.assertRaisesRegex(RuntimeError, "did not return homework"):
+                await app.get_snapshot(interaction, "homework")
 
 
 if __name__ == "__main__":

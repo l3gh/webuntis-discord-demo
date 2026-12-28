@@ -255,6 +255,55 @@ class TimetablePollTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["changes"], 0)
         self.channel.send.assert_not_awaited()
 
+    def plan(self, homework, exams):
+        self.baseline([lesson()])
+        app.PLAN_STATE.write_text(json.dumps({"homework": homework, "exams": exams, "exam_identity_version": 2}))
+        self.fresh.update(timetable=[lesson()], homework=homework, exams=exams)
+
+    async def poll_with(self, length="normal", **fresh):
+        self.fresh.update(fresh)
+        self.channel.send.reset_mock()
+        result = await app.bot.poll_once(length=length)
+        return result, "\n".join(call.args[0] for call in self.channel.send.await_args_list)
+
+    async def test_failed_plan_request_keeps_saved_items_and_reports_the_rest(self):
+        homework = [{"id": 1, "dueDate": 20261118, "text": "Read"}]
+        exams = [{"id": 1, "examDate": 20261119, "name": "Quiz"}]
+        for failed, other in (("homework", "Exam"), ("exams", "Homework")):
+            with self.subTest(failed=failed):
+                self.plan(homework, exams)
+                saved = {"homework": homework, "exams": exams}
+                result, message = await self.poll_with(
+                    **{"homework": [], "exams": [], failed: None}, timetable=[lesson(code="cancelled")])
+                self.assertEqual(result["changes"], 2)
+                self.assertIn("Lesson cancelled", message)
+                self.assertIn(f"{other} removed", message)
+                self.assertEqual(json.loads(app.PLAN_STATE.read_text())[failed], saved[failed])
+                self.assertEqual(app.bot.snapshot[failed], saved[failed])
+                result, _ = await self.poll_with(**{failed: saved[failed]})
+                self.assertEqual(result["changes"], 0)
+                result, message = await self.poll_with(**{failed: []})
+                self.assertEqual(result["changes"], 1)
+                self.assertIn("removed", message)
+
+    async def test_failed_first_load_does_not_announce_everything_later(self):
+        await self.poll_with(homework=None, exams=None)
+        homework = [{"id": 1, "dueDate": 20261118}]
+        exams = [{"id": 1, "examDate": 20261119}]
+        result, _ = await self.poll_with(homework=homework, exams=exams)
+        self.assertEqual(result["changes"], 0)
+        result, _ = await self.poll_with(homework=[], exams=[])
+        self.assertEqual(result["changes"], 2)
+
+    async def test_failed_full_check_does_not_widen_the_known_range(self):
+        self.plan([{"id": 1, "dueDate": 20261118}], [{"id": 1, "examDate": 20261119}])
+        await self.poll_with()
+        far = {"homework": self.fresh["homework"] + [{"id": 2, "dueDate": 20270201}],
+               "exams": self.fresh["exams"] + [{"id": 2, "examDate": 20261101}]}
+        for fresh in ({"homework": None, "exams": None}, far):
+            result, _ = await self.poll_with("full", **fresh)
+            self.assertEqual(result["changes"], 0)
+
     async def test_long_alert_keeps_all_details_and_only_owner_can_be_pinged(self):
         self.baseline([lesson()])
         long_note = "Beginning " + "x" * 5000 + " ending @everyone **untrusted**"
